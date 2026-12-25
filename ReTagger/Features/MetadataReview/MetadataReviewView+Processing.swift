@@ -19,26 +19,6 @@ extension MetadataReviewView {
         }
     }
 
-    func shouldShowConfirmOption(selection: Set<AudioMetadata.ID>) -> Bool {
-        resolveSelection(selection).contains { metadata in
-            metadata.processingState == .awaitingConfirmation &&
-            !MetadataField.relevantFields(for: metadata).isEmpty
-        }
-    }
-
-    func shouldShowUndoOption(selection: Set<AudioMetadata.ID>) -> Bool {
-        resolveSelection(selection).contains { metadata in
-            metadata.processingState == .completed &&
-            coordinator.undoRecords[metadata.id] != nil
-        }
-    }
-
-    func canUndoSelection(selection: Set<AudioMetadata.ID>) -> Bool {
-        resolveSelection(selection).contains { metadata in
-            canUndo(metadata)
-        }
-    }
-
     func undoSelection(selection: Set<AudioMetadata.ID>) {
         let targets = resolveSelection(selection).filter { canUndo($0) }
         guard !targets.isEmpty else {

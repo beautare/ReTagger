@@ -39,18 +39,6 @@ struct MetadataProcessingRequest: Codable {
         let preserveOriginalFiles: Bool
         let language: String
         let enableCache: Bool
-        let confidenceThreshold: Double
-        let preferredProvider: String?
-
-        static let `default` = ProcessingOptions(
-            includeFileRenaming: true,
-            includeFolderReorganization: true,
-            preserveOriginalFiles: true,
-            language: "zh-CN",
-            enableCache: true,
-            confidenceThreshold: 0.7,
-            preferredProvider: nil
-        )
     }
 }
 

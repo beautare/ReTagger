@@ -19,10 +19,11 @@ ReTagger 是一款面向音乐工作者的 macOS SwiftUI 应用，用于批量�
 - **数据边界**：所有外部资源（本地文件、AI 接口）进入系统前需标准化结构并标记来源，保持状态可回滚、操作可追踪。
 - 左侧侧边栏顶部的"添加目录"图标按钮需触发目录选择，右侧“历史”图标菜单滚动展示最近 50 个目录，仅以路径呈现，数据来源于 `AppCoordinator.recentDirectories`。
 - `Features/DirectorySelection` 中"选择目录"按钮下默认展示最近 5 个目录（仅路径可点击），依赖 `AppSettings.recentDirectories` 持久化。
-- **沙盒权限管理**：所有目录扫描的统一入口为 `DirectorySelectionView.performScan`，在该方法内通过 `AppCoordinator.activateSecurityScope` 激活并持久化权限。权限会一直保持直到下一次目录选择或调用 `reset` 方法释放旧权限，确保播放、元数据操作等后续流程不丢失沙盒授权。
+- **沙盒权限管理**：新增目录或文件的扫描统一由 `AppCoordinator.triggerScan` 发起、`ContentView.performScan` 执行，在该方法内通过 `AppCoordinator.activateSecurityScope` 激活并持久化权限；切换“包含子文件夹”和外部变更触发的重扫不经过这里，沿用已激活的权限。权限一直保持到目录被移出工作区或调用 `reset`，确保播放、元数据操作等后续流程不丢失沙盒授权。
 - **凭据存储**：登录 token 与缓存用户资料统一保存在沙盒保护的 `UserDefaults` 中，不再使用系统 Keychain，从根源上杜绝 macOS 钥匙串访问与密码授权弹窗。应用运行于 App Sandbox 隔离环境中，数据受到系统沙盒保护；不同渠道（App Store、直发 DMG、本地 Debug）行为保持一致，无需声明 `keychain-access-groups`。
-- **安全落盘**：写标签与改名的唯一入口是 `AppCoordinator.commitToDisk`（备份 → 写标签 → 校验可播放 → 改名，失败从备份还原，成功登记撤回记录；系统本来就不能播放的格式如 DSD 不做可播放校验，同一曲目多次写入可逐步撤回），AI 确认与手动编辑都走这里，不得在视图中直接调用 `writeMetadata` 或 `renameFile`；批量写入在最外层包一次 `beginManagedFileOperation` / `endManagedFileOperation`，整批结束后只重扫一次。
+- **安全落盘**：写标签与改名的唯一入口是 `AppCoordinator.commitToDisk`（备份 → 写标签 → 校验可播放 → 改名，失败从备份还原，成功登记撤回记录；系统本来就不能播放的格式如 DSD 不做可播放校验，同一曲目多次写入可逐步撤回），AI 确认与手动编辑都走这里，不得在视图中直接调用 `writeMetadata` 或 `renameFile`；TagLib 是唯一的标签写入器，写不了就报错并保留原文件，不得改用 AVFoundation 重新导出兜底（会丢封面和其他标签）；批量写入在最外层包一次 `beginManagedFileOperation` / `endManagedFileOperation`，整批结束后只重扫一次。
 - **AI 打标签**：界面唯一入口是 `MetadataReviewView.processWithAI`，由 `AppCoordinator.startAITagging` 按 `Constants.Batch.size` 分批提交，每批返回立即合并；一批失败只影响这一批，连续两批失败就结束。停止只是不再提交后面的批次——后端对已提交的请求照常扣点，必须等它返回并保留结果，不得直接取消请求。混合选择时跳过待确认的曲目，避免重复扣点。
+- **音频输出设备变化**：插拔耳机、切换扬声器会让系统停掉 `AVAudioEngine` 且不会自动恢复，每个引擎都要订阅 `outputDeviceChanges` 并从断点继续，否则界面显示在播放却没有声音。
 - **曲目标识**：`AudioMetadata.id` 首次读取时由路径生成，应用自身改名后保持不变；判断文件是否已在列表中要按路径（`AudioMetadata.newEntries`），不能按 id。
 
 ## 发布渠道与自动更新

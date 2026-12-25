@@ -13,14 +13,7 @@ enum Constants {
     enum API {
         // 元数据处理端点
         static let metadataProcess = "/api/v1/metadata/process"
-        static let metadataHistory = "/api/v1/metadata/history"
-        static let metadataHealth = "/api/v1/metadata/health"
-        static let metadataStats = "/api/v1/metadata/stats"
         static let deviceToken = "/api/v1/tokens/device"
-
-        // 遗留端点（向后兼容）
-        static let endpoint = "/api/v1/metadata/process"
-        static let healthCheckEndpoint = metadataHealth
 
         // 超时配置
         nonisolated static let defaultTimeout: TimeInterval = 30
@@ -35,24 +28,6 @@ enum Constants {
 
     enum FileSystem {
         nonisolated static let supportedAudioExtensions: Set<String> = AudioFormatSupport.supportedExtensions
-        static let backupFolderName = "ReTagger"
-        static let maxConcurrentOperations = 5
-    }
-
-    // MARK: - Metadata
-
-    enum Metadata {
-        static let defaultTitle = "Unknown Title"
-        static let defaultArtist = "Unknown Artist"
-        static let defaultAlbum = "Unknown Album"
-    }
-
-    // MARK: - UI
-
-    enum UI {
-        static let minWindowWidth: CGFloat = 800
-        static let minWindowHeight: CGFloat = 600
-        static let sidebarWidth: CGFloat = 200
     }
 
     // MARK: - Batch Processing
@@ -60,13 +35,5 @@ enum Constants {
     enum Batch {
         /// AI 打标签每次请求的曲目数，后端默认每次最多接受 50 首
         static let size = 20
-    }
-
-    // MARK: - Confidence
-
-    enum Confidence {
-        static let high: Double = 0.9
-        static let medium: Double = 0.7
-        static let low: Double = 0.5
     }
 }

@@ -52,19 +52,4 @@ enum ReTaggerError: LocalizedError {
             return "Operation was cancelled"
         }
     }
-
-    var recoverySuggestion: String? {
-        switch self {
-        case .permissionDenied:
-            return "Please select a directory that you have permission to access."
-        case .networkError:
-            return "Please check your internet connection and try again."
-        case .apiError:
-            return "Please verify your API key and backend URL in settings."
-        case .invalidSettings:
-            return "Please check your settings and try again."
-        default:
-            return nil
-        }
-    }
 }

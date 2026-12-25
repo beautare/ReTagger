@@ -45,7 +45,6 @@ struct MetadataReviewView: View {
     @State var pendingBulkAction: PendingBulkAction?
     @State var playbackBarHeight: CGFloat = 0
     @State var columnConfiguration: TableColumnConfiguration = .default
-    @State var isApplyingColumnConfiguration = false
     @State var searchText: String = ""
     @State var isShowingBackupAccessDeniedAlert = false
     @State var isShowingConflictResolution = false
@@ -188,8 +187,6 @@ struct MetadataReviewView: View {
 
         return values
     }
-
-    let tableColumnDescriptors: [MetadataColumnDescriptor] = MetadataColumnRegistry.descriptors
 
 
     private var queuePanelTopPadding: CGFloat {

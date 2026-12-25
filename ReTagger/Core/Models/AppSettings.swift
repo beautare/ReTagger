@@ -23,12 +23,6 @@ struct RecentDirectoryEntry: Codable, Equatable, Identifiable {
     }
 }
 
-enum AIProvider: String, Codable, CaseIterable {
-    case gemini = "Gemini"
-    case chatgpt = "ChatGPT"
-    case grok = "Grok"
-}
-
 enum FileNamingFormat: String, Codable, CaseIterable, Identifiable {
     case titleArtist = "歌名 - 歌手"
     case artistTitle = "歌手 - 歌名"
@@ -76,15 +70,6 @@ enum UpdateCheckInterval: String, Codable, CaseIterable, Identifiable {
         case .daily: return "每天"
         case .weekly: return "每周"
         case .monthly: return "每月"
-        }
-    }
-
-    /// 英文显示名称
-    var displayNameEN: String {
-        switch self {
-        case .daily: return "Daily"
-        case .weekly: return "Weekly"
-        case .monthly: return "Monthly"
         }
     }
 
@@ -267,11 +252,6 @@ enum MetadataColumnRegistry {
         descriptors.filter { $0.group == .required || $0.group == .defaultVisible }.map(\.column)
     }
 
-    /// 可选列（默认隐藏，可在菜单中打开）
-    static var optionalColumns: [MetadataColumn] {
-        descriptors.filter { $0.group == .optional }.map(\.column)
-    }
-
     /// 快速判断给定列是否必选
     static func isRequired(_ column: MetadataColumn) -> Bool {
         requiredColumnSet.contains(column)
@@ -311,20 +291,6 @@ struct TableColumnConfiguration: Codable, Equatable {
     /// 默认配置：必须列 + 默认列
     static let `default` = TableColumnConfiguration(
         visibleColumns: Set(MetadataColumnRegistry.defaultVisibleColumns),
-        columnOrder: MetadataColumnRegistry.orderedColumns,
-        columnWidths: [:]
-    )
-
-    /// 最小视图：仅必须列
-    static let minimal = TableColumnConfiguration(
-        visibleColumns: Set(MetadataColumnRegistry.requiredColumns),
-        columnOrder: MetadataColumnRegistry.orderedColumns,
-        columnWidths: [:]
-    )
-
-    /// 完整视图：所有列
-    static let complete = TableColumnConfiguration(
-        visibleColumns: Set(MetadataColumnRegistry.orderedColumns),
         columnOrder: MetadataColumnRegistry.orderedColumns,
         columnWidths: [:]
     )
@@ -421,18 +387,6 @@ struct TableColumnConfiguration: Codable, Equatable {
         columnOrder.filter { isVisible($0) }
     }
 
-    /// 更新列顺序
-    mutating func reorderColumn(from sourceIndex: Int, to targetIndex: Int) {
-        guard sourceIndex != targetIndex,
-              sourceIndex >= 0, sourceIndex < columnOrder.count,
-              targetIndex >= 0, targetIndex < columnOrder.count else {
-            return
-        }
-
-        let column = columnOrder.remove(at: sourceIndex)
-        columnOrder.insert(column, at: targetIndex)
-    }
-    
     /// 更新列宽度
     mutating func updateWidth(_ width: CGFloat, for column: MetadataColumn) {
         columnWidths[column] = width
@@ -448,16 +402,10 @@ struct TableColumnConfiguration: Codable, Equatable {
 struct SortPreference: Codable, Equatable {
     var column: MetadataColumn
     var ascending: Bool
-
-    static let defaultPreference = SortPreference(column: .fileName, ascending: true)
 }
 
 struct AppSettings: Codable {
     var backendURL: String = AppConfiguration.API.baseURL
-    var selectedAIProvider: AIProvider = .gemini
-    var apiKey: String = ""
-    var autoApplyHighConfidence: Bool = false
-    var highConfidenceThreshold: Double = 0.9
     var createBackups: Bool = true
     var preferredPlaybackOrder: PlaybackOrder = .sequential
     var recentDirectories: [RecentDirectoryEntry] = []
@@ -498,8 +446,6 @@ struct AppSettings: Codable {
     var updateCheckInterval: UpdateCheckInterval = .monthly
     /// 发现新版本时是否自动提示
     var showUpdateNotifications: Bool = true
-    /// 配置版本号，用于以后升级时的迁移
-    var settingsVersion: Int? = 1
 
     // MARK: - Persistence
 

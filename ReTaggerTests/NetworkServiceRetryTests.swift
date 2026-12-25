@@ -81,7 +81,16 @@ struct NetworkServiceRetryTests {
     @Test func metadataProcessingUsesLongTimeoutAndSingleAttempt() async {
         RecordingURLProtocol.reset(statusCode: 503)
         let service = makeService()
-        let request = MetadataProcessingRequest(files: [], options: .default)
+        let request = MetadataProcessingRequest(
+            files: [],
+            options: .init(
+                includeFileRenaming: true,
+                includeFolderReorganization: true,
+                preserveOriginalFiles: true,
+                language: "zh-CN",
+                enableCache: true
+            )
+        )
 
         await #expect(throws: ReTaggerError.self) {
             _ = try await service.processMetadata(request)

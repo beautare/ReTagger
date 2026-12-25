@@ -753,11 +753,3 @@ private struct HoverIconButton: View {
         .help(tooltip ?? "")
     }
 }
-
-// MARK: - 列数据模型
-
-private struct ColumnData {
-    let header: String
-    let values: [String]
-    let highlights: [Bool]
-}

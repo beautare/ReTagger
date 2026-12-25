@@ -130,20 +130,6 @@ struct AudioMetadata: Identifiable, Codable, Equatable {
         return UUID(uuid: uuidBytes)
     }
 
-    /// Computed property to check if metadata has been corrected by AI
-    var hasCorrectedMetadata: Bool {
-        return correctedTitle != nil ||
-               correctedArtist != nil ||
-               correctedAlbum != nil ||
-               correctedGenre != nil ||
-               correctedYear != nil ||
-               correctedAlbumArtist != nil ||
-               correctedComposer != nil ||
-               correctedComment != nil ||
-               suggestedFileName != nil ||
-               suggestedFolderPath != nil
-    }
-
     /// 是否存在与原始值不同的有效修正。
     /// 仅统计可确认且可落盘的维度，必须与 MetadataField 及元数据写入器的能力保持一致：
     /// albumArtist / composer / comment / suggestedFolderPath 目前没有写盘通道，
@@ -171,11 +157,6 @@ struct AudioMetadata: Identifiable, Codable, Equatable {
         return false
     }
 
-    /// 是否存在待确认的修正
-    var hasPendingConfirmation: Bool {
-        processingState == .awaitingConfirmation && hasEffectiveCorrections
-    }
-    
     /// 清除所有 AI 修正并重置状态
     mutating func clearCorrections() {
         correctedTitle = nil
@@ -288,21 +269,6 @@ struct AudioMetadata: Identifiable, Codable, Equatable {
     /// The final year to use (corrected if available, otherwise original)
     var finalYear: String? {
         return correctedYear ?? originalYear
-    }
-
-    /// The final album artist to use (corrected if available, otherwise original)
-    var finalAlbumArtist: String? {
-        return correctedAlbumArtist ?? originalAlbumArtist
-    }
-
-    /// The final composer to use (corrected if available, otherwise original)
-    var finalComposer: String? {
-        return correctedComposer ?? originalComposer
-    }
-
-    /// The final comment to use (corrected if available, otherwise original)
-    var finalComment: String? {
-        return correctedComment ?? originalComment
     }
 
     // MARK: - Sorting Helpers

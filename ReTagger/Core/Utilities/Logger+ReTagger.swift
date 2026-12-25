@@ -34,9 +34,6 @@ extension Logger {
     /// 应用协调器日志（导航、状态变更）
     nonisolated static let coordinator = Logger(subsystem: subsystem, category: "Coordinator")
 
-    /// UI 交互日志（用户操作、视图生命周期）
-    nonisolated static let ui = Logger(subsystem: subsystem, category: "UI")
-
     /// 缓存操作日志（缓存命中、失效）
     nonisolated static let cache = Logger(subsystem: subsystem, category: "Cache")
 

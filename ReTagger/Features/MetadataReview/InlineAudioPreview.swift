@@ -16,12 +16,13 @@ final class InlineAudioPreview: ObservableObject {
     @Published var duration: TimeInterval = 0
     @Published private(set) var activeFileID: AudioMetadata.ID?
 
-    private var engine: AVAudioEngine?
+    private(set) var engine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
     private var currentFile: AVAudioFile?
     private var sampleRate: Double = 44100
     private var segmentStartFrame: AVAudioFramePosition = 0
     private var timer: AnyCancellable?
+    private var outputDeviceChanges: AnyCancellable?
     private var scopedURL: URL?
     private var playSessionVersion: Int = 0
     /// 排程内容已播完：节点里没有待播数据，重播前必须重新排程
@@ -48,6 +49,8 @@ final class InlineAudioPreview: ObservableObject {
             try newEngine.start()
             
             engine = newEngine
+            outputDeviceChanges = newEngine.outputDeviceChanges
+                .sink { [weak self] in self?.continueOnNewOutputDevice() }
             playerNode = newNode
             currentFile = file
             sampleRate = file.processingFormat.sampleRate > 0 ? file.processingFormat.sampleRate : 44100
@@ -118,6 +121,7 @@ final class InlineAudioPreview: ObservableObject {
 
     func stop() {
         playSessionVersion += 1
+        outputDeviceChanges = nil
         playerNode?.stop()
         engine?.stop()
         playerNode = nil
@@ -148,12 +152,33 @@ final class InlineAudioPreview: ObservableObject {
     }
 
     private func play() {
+        guard let engine else { return }
+        if !engine.isRunning {
+            do {
+                try engine.start()
+            } catch {
+                Logger.preview.error("InlineAudioPreview: Failed to start engine. Error: \(error.localizedDescription)")
+                return
+            }
+        }
         if isAtEnd {
             rescheduleFromStart()
         }
         playerNode?.play()
         isPlaying = true
         startTimer()
+    }
+
+    /// 引擎因输出设备变化被系统停掉后，在新设备上从断点继续；原本暂停的保持暂停
+    private func continueOnNewOutputDevice() {
+        guard let engine, !engine.isRunning else { return }
+        let wasPlaying = isPlaying
+        pause()
+        engine.reconnectOutput()
+        seek(to: currentTime)
+        if wasPlaying {
+            play()
+        }
     }
 
     /// 播完后重播：节点内已无待播数据，从头重新排程整个文件

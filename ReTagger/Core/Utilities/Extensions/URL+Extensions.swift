@@ -13,11 +13,6 @@ extension URL {
         Constants.FileSystem.supportedAudioExtensions.contains(pathExtension.lowercased())
     }
 
-    /// 判断是否为 MP3 文件（向后兼容）
-    nonisolated var isMP3File: Bool {
-        pathExtension.compare("mp3", options: .caseInsensitive) == .orderedSame
-    }
-
     /// Check if URL is a directory
     nonisolated var isDirectory: Bool {
         var isDir: ObjCBool = false
@@ -34,12 +29,6 @@ extension URL {
         return size
     }
 
-    /// Format file size as human-readable string
-    var fileSizeFormatted: String {
-        guard let size = fileSize else { return "Unknown" }
-        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
-    }
-
     /// Check whether the URL is the same as or a descendant of a directory URL.
     func isSameOrDescendant(of directory: URL) -> Bool {
         let selfComponents = standardizedFileURL.pathComponents
@@ -50,14 +39,5 @@ extension URL {
         }
 
         return selfComponents.starts(with: directoryComponents)
-    }
-
-    /// Convert URL to the exact filesystem representation (NFD on macOS) to avoid sandbox access issues caused by NFC/NFD normalization mismatch.
-    var fileSystemNormalized: URL {
-        let isDir = self.isDirectory
-        return self.withUnsafeFileSystemRepresentation { ptr in
-            guard let ptr = ptr else { return self }
-            return URL(fileURLWithFileSystemRepresentation: ptr, isDirectory: isDir, relativeTo: nil)
-        }
     }
 }

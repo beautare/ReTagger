@@ -397,21 +397,6 @@ class FileSystemService: FileSystemServiceProtocol {
         let desktopPath = fileManager.urls(for: .desktopDirectory, in: .userDomainMask).first!
         return desktopPath.appendingPathComponent("ReTagger")
     }
-
-    private func preferredParentDirectory(for directory: URL) -> URL? {
-        let standardizedDirectory = directory.standardizedFileURL
-        let defaultBackupDirectoryURL = defaultBackupDirectory().standardizedFileURL
-
-        if standardizedDirectory == defaultBackupDirectoryURL {
-            return defaultBackupDirectoryURL.deletingLastPathComponent()
-        }
-
-        let parentDirectory = directory.deletingLastPathComponent()
-        guard parentDirectory.path != directory.path else {
-            return nil
-        }
-        return parentDirectory
-    }
 }
 
 

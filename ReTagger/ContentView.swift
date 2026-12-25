@@ -32,10 +32,6 @@ struct ContentView: View {
     /// 折叠动画期间锁定的侧边栏内容布局宽度，为 nil 时跟随实际宽度
     @State private var sidebarLayoutWidth: CGFloat?
 
-    private var effectiveDirectory: URL? {
-        selectedDirectory ?? coordinator.selectedDirectory
-    }
-
     private var currentWindowTitle: String {
         "ReTagger"
     }
@@ -301,15 +297,6 @@ struct ContentView: View {
         switch coordinator.currentStep {
         case .metadataReview:
             return DesignSystem.Layout.metadataCompactDetailMinWidth
-        case .directorySelection:
-            return DesignSystem.Layout.directoryStepMinWidth
-        }
-    }
-
-    private var detailColumnIdealWidth: CGFloat {
-        switch coordinator.currentStep {
-        case .metadataReview:
-            return DesignSystem.Layout.detailIdealWidth
         case .directorySelection:
             return DesignSystem.Layout.directoryStepMinWidth
         }

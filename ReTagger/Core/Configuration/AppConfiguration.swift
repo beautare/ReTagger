@@ -108,95 +108,6 @@ enum AppConfiguration {
         static var baseURL: String {
             return current.backendURL
         }
-
-        /// 元数据处理端点
-        static let metadataProcessEndpoint = "/api/v1/metadata/process"
-
-        /// 健康检查端点
-        static let healthCheckEndpoint = "/api/v1/metadata/health"
-
-        /// 默认请求超时（秒）
-        static let defaultTimeout: TimeInterval = 30
-
-        /// AI 处理超时（秒）
-        static let aiProcessingTimeout: TimeInterval = 120
-
-        /// 最大重试次数
-        static let maxRetries = 3
-    }
-
-    // MARK: - File System Configuration
-
-    /// 文件系统配置
-    enum FileSystem {
-        /// 支持的音频文件扩展名
-        nonisolated static let supportedAudioExtensions: Set<String> = AudioFormatSupport.supportedExtensions
-
-        /// 备份文件夹名称
-        static let backupFolderName = "ReTagger"
-
-        /// 最大并发文件操作数
-        static let maxConcurrentOperations = 5
-
-        /// 文件扫描批次大小
-        static let scanBatchSize = 100
-    }
-
-    // MARK: - AI Configuration
-
-    /// AI 处理配置
-    enum AI {
-        /// 默认 AI 提供商
-        static let defaultProvider: AIProvider = .gemini
-
-        /// 默认批处理大小
-        static let defaultBatchSize = 20
-
-        /// 高置信度阈值
-        static let highConfidenceThreshold: Double = 0.9
-
-        /// 中等置信度阈值
-        static let mediumConfidenceThreshold: Double = 0.7
-
-        /// 低置信度阈值
-        static let lowConfidenceThreshold: Double = 0.5
-
-        /// 各 AI 提供商的最大批次大小
-        static func maxBatchSize(for provider: AIProvider) -> Int {
-            switch provider {
-            case .gemini: return 50
-            case .chatgpt: return 30
-            case .grok: return 40
-            }
-        }
-    }
-
-    // MARK: - UI Configuration
-
-    /// UI 配置
-    enum UI {
-        /// 主窗口最小宽度
-        static let windowMinWidth: CGFloat = 1000
-
-        /// 主窗口最小高度
-        static let windowMinHeight: CGFloat = 700
-
-        /// 动画持续时间
-        static let animationDuration: Double = 0.3
-    }
-
-    // MARK: - Cache Configuration
-
-    /// 缓存配置
-    enum Cache {
-        /// 元数据缓存过期时间（秒）
-        static let metadataCacheExpiration: TimeInterval = 3600 // 1 hour
-
-        /// 最大缓存条目数
-        static let maxCacheEntries = 1000
-
-        /// 是否启用缓存
-        static let isCacheEnabled = true
     }
 
     // MARK: - Update Configuration
@@ -215,9 +126,6 @@ enum AppConfiguration {
             return URL(string: "https://itunes.apple.com/lookup?bundleId=\(bundleId)")!
         }
 
-        /// 默认自动检查间隔：24 小时
-        static let defaultCheckInterval: TimeInterval = 86_400
-
         /// UserDefaults 键：上次自动检查时间
         static let lastAutoCheckKey = "AppUpdateService.lastAutoCheckDate"
 
@@ -226,29 +134,6 @@ enum AppConfiguration {
 
         /// 重试间隔（秒）
         static let retryDelay: TimeInterval = 3
-    }
-
-    // MARK: - Debug Configuration
-
-    /// 调试配置
-    enum Debug {
-        /// 是否启用详细日志
-        static var isVerboseLoggingEnabled: Bool {
-            return current.isDebugEnabled
-        }
-
-        /// 是否显示开发者选项
-        static var showDeveloperOptions: Bool {
-            return current.isDebugEnabled
-        }
-
-        /// 是否启用网络请求模拟
-        static let enableNetworkMocking = false
-
-        /// 是否打印 JSON 请求/响应
-        static var printJSON: Bool {
-            return current == .development
-        }
     }
 
     // MARK: - Info.plist Access
@@ -268,11 +153,6 @@ enum AppConfiguration {
         /// 应用标识符
         static var bundleIdentifier: String {
             Bundle.main.bundleIdentifier ?? "vip.retagger.macapp"
-        }
-
-        /// 应用名称
-        static var appName: String {
-            Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "ReTagger"
         }
     }
 

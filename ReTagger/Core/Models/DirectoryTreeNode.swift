@@ -61,14 +61,6 @@ class DirectoryTreeNode: Identifiable, ObservableObject, Equatable {
         }
     }
 
-    /// Toggle expansion state
-    func toggleExpanded() {
-        if children == nil {
-            loadChildren()
-        }
-        isExpanded.toggle()
-    }
-
     /// Expand the directory tree to reveal the target URL within this node's hierarchy.
     func expand(to targetURL: URL) {
         guard targetURL.isSameOrDescendant(of: url) else { return }

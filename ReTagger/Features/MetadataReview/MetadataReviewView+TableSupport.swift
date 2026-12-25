@@ -460,24 +460,3 @@ final class HoverScrollIndicatorView: NSView {
 
 
 // MARK: - Shared Helpers
-
-fileprivate func resolveDescriptor(
-    for column: NSTableColumn,
-    from descriptors: [MetadataColumnDescriptor]
-) -> MetadataColumnDescriptor? {
-    if let resolvedColumn = MetadataColumn(rawValue: column.identifier.rawValue),
-       let descriptor = descriptors.first(where: { $0.column == resolvedColumn }) {
-        return descriptor
-    }
-
-    if let descriptor = descriptors.first(where: { $0.title == column.title }) {
-        return descriptor
-    }
-
-    let headerTitle = column.headerCell.stringValue
-    if let descriptor = descriptors.first(where: { $0.title == headerTitle }) {
-        return descriptor
-    }
-
-    return nil
-}

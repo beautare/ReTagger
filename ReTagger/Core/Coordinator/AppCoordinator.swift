@@ -37,7 +37,6 @@ class AppCoordinator: ObservableObject {
     @Published var workspaceDirectories: [URL] = [] // 所有已添加的工作区目录
     @Published var audioFiles: [AudioMetadata] = []
     @Published var settings: AppSettings
-    @Published var isLoading: Bool = false
     /// 正在进行的 AI 打标签，没有时为 nil
     @Published private(set) var aiTaggingRun: AITaggingRun?
     /// 启动时正在恢复上次工作区目录
@@ -208,7 +207,6 @@ class AppCoordinator: ObservableObject {
     let deviceTokenManager: DeviceTokenManager
     let authService: AuthService
     let networkService: NetworkService
-    let aiProviderService: AIProviderService
     let aiMetadataService: AIMetadataService
     let metadataCacheService: MetadataCacheService
     let playbackService: AudioPlaybackServicing
@@ -247,15 +245,7 @@ class AppCoordinator: ObservableObject {
         // Break circular dependency
         authService.networkService = self.networkService
         
-        self.aiProviderService = AIProviderService(
-            provider: loadedSettings.selectedAIProvider,
-            apiKey: loadedSettings.apiKey,
-            networkService: networkService
-        )
-        self.aiMetadataService = AIMetadataService(
-            networkService: networkService,
-            metadataService: metadataService
-        )
+        self.aiMetadataService = AIMetadataService(networkService: networkService)
         self.metadataCacheService = MetadataCacheService(
             fileSystemService: fileSystemService,
             metadataService: metadataService
@@ -567,11 +557,6 @@ class AppCoordinator: ObservableObject {
         currentStep = .metadataReview
     }
 
-    func previousStep() {
-        guard currentStep == .metadataReview else { return }
-        currentStep = .directorySelection
-    }
-
     func canGoNext() -> Bool {
         switch currentStep {
         case .directorySelection:
@@ -579,10 +564,6 @@ class AppCoordinator: ObservableObject {
         case .metadataReview:
             return false
         }
-    }
-
-    func canGoPrevious() -> Bool {
-        return currentStep == .metadataReview
     }
 
     // MARK: - State Management
@@ -594,7 +575,6 @@ class AppCoordinator: ObservableObject {
         selectedDirectory = nil
         workspaceDirectories = []
         audioFiles = []
-        isLoading = false
         errorMessage = nil
         scanRequest = nil
         restoreScanRequestID = nil
@@ -807,12 +787,6 @@ class AppCoordinator: ObservableObject {
         settings = newSettings
         settings.save()
 
-        // Reinitialize services with new settings
-        aiProviderService.configure(
-            provider: newSettings.selectedAIProvider,
-            apiKey: newSettings.apiKey
-        )
-
         if newSettings.backendURL != previousSettings.backendURL {
             networkService.updateBaseURL(newSettings.backendURL)
         }
@@ -1000,7 +974,6 @@ class AppCoordinator: ObservableObject {
 
     func setError(_ message: String) {
         errorMessage = message
-        isLoading = false
         Logger.coordinator.error("\(message, privacy: .public)")
     }
 
@@ -1090,10 +1063,6 @@ class AppCoordinator: ObservableObject {
                 backupURL: backupURL
             )
         )
-    }
-
-    func clearUndoRecord(for metadataID: AudioMetadata.ID) {
-        undoRecords.removeValue(forKey: metadataID)
     }
 
     /// 撤回最近一次写入，更早的写入记录保留，可以继续往回撤
@@ -1217,35 +1186,6 @@ class AppCoordinator: ObservableObject {
         aiTaggingRun?.isStopping = true
     }
 
-    /// 应用AI修正到文件
-    func applyAICorrections(writeToFiles: Bool = true) async throws {
-        guard !self.audioFiles.isEmpty else {
-            Logger.ai.warning("没有可应用的修正")
-            throw ReTaggerError.aiProcessingFailed("没有可应用的修正")
-        }
-
-        self.isLoading = true
-        defer { self.isLoading = false }
-
-        Logger.ai.info("开始应用AI修正，文件数: \(self.audioFiles.count), 写入文件: \(writeToFiles)")
-
-        do {
-            let updatedMetadata = try await aiMetadataService.applyCorrections(
-                self.audioFiles,
-                writeToFiles: writeToFiles
-            )
-
-            // 更新元数据列表
-            self.audioFiles = updatedMetadata
-
-            Logger.ai.info("成功应用AI修正")
-
-        } catch {
-            Logger.ai.error("应用AI修正失败: \(error.localizedDescription)")
-            throw error
-        }
-    }
-
     /// 构建处理选项（基于应用设置）
     private func buildProcessingOptions() -> MetadataProcessingRequest.ProcessingOptions {
         return MetadataProcessingRequest.ProcessingOptions(
@@ -1253,9 +1193,7 @@ class AppCoordinator: ObservableObject {
             includeFolderReorganization: true,
             preserveOriginalFiles: settings.createBackups,
             language: "zh-CN",
-            enableCache: true,
-            confidenceThreshold: settings.highConfidenceThreshold,
-            preferredProvider: settings.selectedAIProvider.rawValue.lowercased()
+            enableCache: true
         )
     }
 

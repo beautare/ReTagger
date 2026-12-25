@@ -2,7 +2,7 @@
 //  MetadataWriter.swift
 //  ReTagger
 //
-//  抽象元数据写入后端，便于后续替换为 TagLib 等实现。
+//  抽象元数据写入后端，默认实现为 TagLibMetadataWriter。
 //
 
 import Foundation

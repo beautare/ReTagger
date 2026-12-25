@@ -30,9 +30,7 @@ protocol NetworkServiceProtocol: AnyObject {
         additionalHeaders: [String: String]?
     ) async throws -> T
 
-    func processMetadata(_ request: AIBatchRequest) async throws -> AIBatchResponse
     func processMetadata(_ request: MetadataProcessingRequest) async throws -> MetadataProcessingResponse
-    func healthCheck() async throws -> Bool
 }
 
 extension NetworkServiceProtocol {
@@ -312,16 +310,6 @@ class NetworkService: NetworkServiceProtocol {
 
     // MARK: - Specific Endpoints
 
-    // 遗留方法（向后兼容）
-    func processMetadata(_ request: AIBatchRequest) async throws -> AIBatchResponse {
-        return try await self.request(
-            endpoint: Constants.API.endpoint,
-            method: .POST,
-            body: request
-        )
-    }
-
-    // 新的元数据处理方法
     func processMetadata(_ request: MetadataProcessingRequest) async throws -> MetadataProcessingResponse {
         Logger.network.info("开始元数据处理，文件数: \(request.files.count)")
 
@@ -349,29 +337,6 @@ class NetworkService: NetworkServiceProtocol {
             """)
 
         return response
-    }
-
-    func healthCheck() async throws -> Bool {
-        Logger.network.info("Performing health check")
-
-        struct HealthResponse: Codable {
-            let status: String
-        }
-
-        do {
-            let response: HealthResponse = try await request(
-                endpoint: Constants.API.healthCheckEndpoint,
-                method: .GET,
-                body: nil as String?
-            )
-            let normalizedStatus = response.status.uppercased()
-            let isHealthy = normalizedStatus == "UP" || normalizedStatus == "OK" || normalizedStatus == "HEALTHY"
-            Logger.network.info("Health check result: \(isHealthy ? "healthy" : "unhealthy")")
-            return isHealthy
-        } catch {
-            Logger.network.error("Health check failed: \(error.localizedDescription)")
-            return false
-        }
     }
 }
 

@@ -48,11 +48,7 @@ GOOGLE_CLIENT_ID=你的_CLIENT_ID
 BACKEND_URL=http://localhost:8009
 ```
 
-### 4. AI 提供商 API Keys 配置
-
-为了调用各大 AI 提供商（如 Gemini、ChatGPT、Grok 等）的能力，相关的 API 密钥**不应**直接写在代码中。
-- 当你在本地成功运行 ReTagger 应用后，请前往应用内的 **“设置”** 界面。
-- 在设置中找到 AI 提供商选项卡，并填入你自己的 API Key。密钥会由应用在本地安全存储。
+AI 模型由后端调用，应用里不需要填写任何 AI 提供商的 API Key。
 
 ## 版本管理
 
@@ -92,7 +88,7 @@ BACKEND_URL=http://localhost:8009
 
 - **ReTagger/Features**：业务功能的界面编排，包括状态协调与用户流程（如目录选择、元数据审核等）。
 - **ReTagger/Views**：基础视觉组件与交互元素，实现统一的 Design System。
-- **ReTagger/Core**：业务支撑层，包含文件系统操作、AI 提供商服务接口、缓存处理、配置以及鉴权相关模块。
+- **ReTagger/Core**：业务支撑层，包含文件系统操作、后端 AI 接口调用、缓存处理、配置以及鉴权相关模块。
 - **scripts/**：自动化工具链，包括版本发布脚本等。
 
 ## 贡献指南

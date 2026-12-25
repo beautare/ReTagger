@@ -27,10 +27,6 @@ extension MetadataReviewView {
         tableSelection = [metadata.id]
     }
 
-    func canPlaySelection(selection: Set<AudioMetadata.ID>) -> Bool {
-        !resolveSelection(selection).isEmpty && !filteredFiles.isEmpty
-    }
-
     func playSelection(selection: Set<AudioMetadata.ID>) {
         let targets = resolveSelection(selection)
         guard let primary = targets.first else { return }
@@ -112,10 +108,6 @@ extension MetadataReviewView {
 
     // MARK: - Finder & Trash
 
-    func canRevealInFinder(selection: Set<AudioMetadata.ID>) -> Bool {
-        !revealTargets(for: selection).isEmpty
-    }
-
     func revealInFinder(selection: Set<AudioMetadata.ID>) {
         let targets = revealTargets(for: selection)
         guard !targets.isEmpty else { return }
@@ -135,10 +127,6 @@ extension MetadataReviewView {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(paths.joined(separator: "\n"), forType: .string)
-    }
-
-    func canMoveSelectionToTrash(selection: Set<AudioMetadata.ID>) -> Bool {
-        !trashCandidates(for: selection).isEmpty
     }
 
     func prepareTrash(selection: Set<AudioMetadata.ID>) {
@@ -255,10 +243,6 @@ extension MetadataReviewView {
 
     // MARK: - AI Processing for Selection
 
-    func canProcessWithAI(selection: Set<AudioMetadata.ID>) -> Bool {
-        !resolveSelection(selection).isEmpty
-    }
-    
     /// 检查当前剩余点数是否足够处理指定数量的文件
     /// - Parameter requiredCount: 需要处理的文件数量
     /// - Returns: 包含检查结果和当前余额的元组

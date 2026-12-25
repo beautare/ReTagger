@@ -167,15 +167,6 @@ struct ForgotPasswordRequest: Codable {
     let email: String
 }
 
-struct ResetPasswordRequest: Codable {
-    let token: String
-    let newPassword: String
-}
-
-struct EmailVerificationRequest: Codable {
-    let token: String
-}
-
 struct ResendVerificationRequest: Codable {
     let email: String
 }
@@ -294,7 +285,6 @@ struct OAuthResponse: Codable {
     let tokenExpiryTime: String?
     
     // Convenience property for backward compatibility
-    var isNewUser: Bool { newUser }
 }
 
 // MARK: - Account Management Models

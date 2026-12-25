@@ -77,7 +77,7 @@ protocol AudioPlaybackServicing: AnyObject {
 final class AudioPlaybackService: NSObject, AudioPlaybackServicing {
     // MARK: - 音频引擎
 
-    private let engine = AVAudioEngine()
+    private let engine: AVAudioEngine
     nonisolated private let playerNode = AVAudioPlayerNode()
     private let spectrumAnalyzer = SpectrumAnalyzer()
 
@@ -146,7 +146,8 @@ final class AudioPlaybackService: NSObject, AudioPlaybackServicing {
 
     // MARK: - 初始化
 
-    init(order: PlaybackOrder = .sequential) {
+    init(order: PlaybackOrder = .sequential, engine: AVAudioEngine = AVAudioEngine()) {
+        self.engine = engine
         self.queueManager = PlaybackQueueManager(order: order)
         self.stateSubject = CurrentValueSubject(
             PlaybackState(
@@ -164,6 +165,9 @@ final class AudioPlaybackService: NSObject, AudioPlaybackServicing {
         logger.debug("AudioPlaybackService 初始化（AVAudioEngine），默认顺序：\(order.rawValue, privacy: .public)")
         setupEngine()
         configureTimelineScheduler()
+        engine.outputDeviceChanges
+            .sink { [weak self] in self?.continueOnNewOutputDevice() }
+            .store(in: &cancellables)
     }
 
     // MARK: - 引擎配置
@@ -188,6 +192,22 @@ final class AudioPlaybackService: NSObject, AudioPlaybackServicing {
         }
     }
 
+    /// 引擎因输出设备变化被系统停掉后，在新设备上从断点继续；原本暂停的保持暂停
+    private func continueOnNewOutputDevice() {
+        guard !engine.isRunning else { return }
+        let wasPlaying = isNodePlaying
+        let position = interruptedPlaybackTime()
+        logger.info("输出设备已变化，从 \(position, privacy: .public) 秒处继续，播放中：\(wasPlaying, privacy: .public)")
+
+        // 先回到暂停状态：新设备启动失败时界面不会停在“正在播放”
+        pause()
+        engine.reconnectOutput()
+        seek(to: position)
+        if wasPlaying {
+            play()
+        }
+    }
+
     private func configureTimelineScheduler() {
         timelineScheduler.configure(
             timeProvider: { [weak self] in
@@ -208,9 +228,21 @@ final class AudioPlaybackService: NSObject, AudioPlaybackServicing {
     /// 计算当前播放位置（秒）。可从任意线程安全调用：
     /// 采样率与起始帧来自锁保护的快照，playerNode 的时间查询由 AVFoundation 保证线程安全。
     nonisolated private func currentPlaybackTime() -> TimeInterval? {
+        guard let nodeTime = playerNode.lastRenderTime, nodeTime.isSampleTimeValid else {
+            return nil
+        }
+        return playbackTime(atNodeTime: nodeTime)
+    }
+
+    /// 引擎被系统停掉时的播放位置：此时 lastRenderTime 为空，按系统时钟换算。
+    /// 窗口在后台时时间线停止刷新，不能只看它；换算不出时才退回时间线
+    private func interruptedPlaybackTime() -> TimeInterval {
+        let now = AVAudioTime(hostTime: mach_absolute_time())
+        return max(playbackTime(atNodeTime: now) ?? 0, timeline.currentTime)
+    }
+
+    nonisolated private func playbackTime(atNodeTime nodeTime: AVAudioTime) -> TimeInterval? {
         guard let snapshot = positionSnapshotBox.read(),
-              let nodeTime = playerNode.lastRenderTime,
-              nodeTime.isSampleTimeValid,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else {
             return nil
         }
@@ -256,10 +288,12 @@ final class AudioPlaybackService: NSObject, AudioPlaybackServicing {
 
     func pause() {
         logger.debug("触发暂停")
+        let pausedTime = currentPlaybackTime() ?? timeline.currentTime
         playerNode.pause()
         engine.pause() // 挂起音频渲染引擎，释放硬件 I/O 线程
         isNodePlaying = false
         updateTimeline { timeline in
+            timeline.currentTime = pausedTime
             timeline.isPlaying = false
         }
     }

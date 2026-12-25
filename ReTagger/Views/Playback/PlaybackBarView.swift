@@ -27,9 +27,6 @@ struct PlaybackBarView: View {
 
     private var state: PlaybackState { playbackController.state }
     private var timeline: PlaybackTimeline { timelineStore.timeline }
-    private var shouldHideSlider: Bool {
-        timeline.isPlaying && !isHoveringProgress
-    }
 
     /// 由实测宽度派生的布局标记，避免维护多份镜像状态导致的不同步
     private var isCompactLayout: Bool {

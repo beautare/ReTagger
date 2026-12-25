@@ -15,16 +15,6 @@ protocol MetadataServiceProtocol {
     func readMetadata(from url: URL) async throws -> AudioMetadata
     func writeMetadata(_ metadata: AudioMetadata, to url: URL) async throws
     func batchReadMetadata(from urls: [URL]) async throws -> [AudioMetadata]
-    func validateMetadata(_ metadata: AudioMetadata) -> ValidationResult
-}
-
-/// Metadata validation result
-struct ValidationResult {
-    let isValid: Bool
-    let errors: [String]
-    let warnings: [String]
-
-    static let valid = ValidationResult(isValid: true, errors: [], warnings: [])
 }
 
 // MARK: - MetadataService Implementation
@@ -35,16 +25,7 @@ class MetadataService: MetadataServiceProtocol {
     private let writer: any MetadataWriter
 
     init(writer: (any MetadataWriter)? = nil) {
-        if let writer {
-            self.writer = writer
-        } else {
-            let tagLibWriter = TagLibMetadataWriter()
-            let fallbackWriter = AVFoundationMetadataWriter()
-            self.writer = CompositeMetadataWriter(
-                primary: tagLibWriter,
-                fallback: fallbackWriter
-            )
-        }
+        self.writer = writer ?? TagLibMetadataWriter()
     }
 
     // MARK: - Read Metadata
@@ -261,30 +242,6 @@ class MetadataService: MetadataServiceProtocol {
         try await writer.write(metadata, to: url)
     }
 
-    // MARK: - Validation
-
-    func validateMetadata(_ metadata: AudioMetadata) -> ValidationResult {
-        var errors: [String] = []
-        var warnings: [String] = []
-
-        // Check for missing essential fields
-        if metadata.finalTitle?.isEmpty ?? true {
-            warnings.append("Title is missing")
-        }
-
-        if metadata.finalArtist?.isEmpty ?? true {
-            warnings.append("Artist is missing")
-        }
-
-        // Validate year format
-        if let year = metadata.finalYear, !isValidYear(year) {
-            errors.append("Invalid year format: \(year)")
-        }
-
-        let isValid = errors.isEmpty
-        return ValidationResult(isValid: isValid, errors: errors, warnings: warnings)
-    }
-
     // MARK: - Helper Methods
 
     nonisolated private func extractYear(from dateString: String) -> String {
@@ -294,13 +251,6 @@ class MetadataService: MetadataServiceProtocol {
             return String(dateString[range])
         }
         return dateString
-    }
-
-    private func isValidYear(_ year: String) -> Bool {
-        guard let yearInt = Int(year), year.count == 4 else {
-            return false
-        }
-        return yearInt >= 1900 && yearInt <= Calendar.current.component(.year, from: Date()) + 1
     }
 
     nonisolated private func formatIDToString(_ formatID: AudioFormatID) -> String {

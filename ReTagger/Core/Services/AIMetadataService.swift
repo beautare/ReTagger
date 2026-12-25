@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import Combine
 import OSLog
 
 /// AI元数据处理服务协议
@@ -16,38 +15,22 @@ protocol AIMetadataServiceProtocol {
         options: MetadataProcessingRequest.ProcessingOptions,
         fileNamingFormat: FileNamingFormat
     ) async throws -> [AudioMetadata]
-
-    func applyCorrections(
-        _ metadata: [AudioMetadata],
-        writeToFiles: Bool
-    ) async throws -> [AudioMetadata]
 }
 
 // MARK: - AIMetadataService Implementation
 
 @MainActor
-class AIMetadataService: AIMetadataServiceProtocol, ObservableObject {
-
-    // MARK: - Published Properties
-
-    @Published var isProcessing: Bool = false
-    @Published var progress: Double = 0.0
-    @Published var currentOperation: String = ""
+class AIMetadataService: AIMetadataServiceProtocol {
 
     // MARK: - Dependencies
 
     private let networkService: NetworkServiceProtocol
-    private let metadataService: MetadataServiceProtocol
     private let logEncoder: JSONEncoder
 
     // MARK: - Initialization
 
-    init(
-        networkService: NetworkServiceProtocol,
-        metadataService: MetadataServiceProtocol
-    ) {
+    init(networkService: NetworkServiceProtocol) {
         self.networkService = networkService
-        self.metadataService = metadataService
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         self.logEncoder = encoder
@@ -74,76 +57,6 @@ class AIMetadataService: AIMetadataServiceProtocol, ObservableObject {
         }
 
         return applyResponse(response, to: metadata, format: fileNamingFormat)
-    }
-
-    // MARK: - Apply Corrections
-
-    /// 应用修正：将AI建议的元数据写入文件
-    func applyCorrections(
-        _ metadata: [AudioMetadata],
-        writeToFiles: Bool = true
-    ) async throws -> [AudioMetadata] {
-
-        guard writeToFiles else {
-            Logger.ai.info("仅返回元数据，不写入文件")
-            return metadata
-        }
-
-        isProcessing = true
-        progress = 0.0
-        currentOperation = "准备写入元数据到文件..."
-        defer {
-            isProcessing = false
-            progress = 1.0
-            currentOperation = ""
-        }
-
-        Logger.ai.info("开始应用元数据修正到文件，文件数: \(metadata.count)")
-
-        var updatedMetadata = metadata
-        let totalCount = metadata.count
-        var successCount = 0
-        var failedCount = 0
-
-        for (index, var item) in metadata.enumerated() {
-            // 仅处理有修正数据的项
-            guard item.hasEffectiveCorrections else {
-                progress = Double(index + 1) / Double(totalCount)
-                continue
-            }
-
-            currentOperation = "写入文件 (\(index + 1)/\(totalCount)): \(item.fileName)"
-
-            do {
-                // 写入元数据到文件
-                try await metadataService.writeMetadata(item, to: item.filePath)
-
-                // 更新状态为已完成
-                item.processingState = .completed
-                updatedMetadata[index] = item
-                successCount += 1
-
-                Logger.ai.debug("成功写入元数据: \(item.fileName)")
-
-            } catch {
-                // 标记为失败
-                item.processingState = .failed
-                item.error = error.localizedDescription
-                updatedMetadata[index] = item
-                failedCount += 1
-
-                Logger.ai.error("写入元数据失败: \(item.fileName), 错误: \(error.localizedDescription)")
-            }
-
-            progress = Double(index + 1) / Double(totalCount)
-        }
-
-        Logger.ai.info("元数据写入完成 - 成功: \(successCount), 失败: \(failedCount)")
-
-        currentOperation = "完成"
-        progress = 1.0
-
-        return updatedMetadata
     }
 
     // MARK: - Logging
