@@ -2,7 +2,7 @@
 //  AIServerStub.swift
 //  ReTaggerTests
 //
-//  只监听本机的 AI 服务替身：给请求里的每首歌返回同样的标题和流派建议
+//  只监听本机的 AI 服务替身：给请求里的每首歌返回同样的标题和流派建议，或全部返回失败
 //
 
 import Foundation
@@ -11,10 +11,13 @@ import Network
 nonisolated final class AIServerStub: @unchecked Sendable {
     static let title = "AI New Title"
     static let genre = "AI New Genre"
+    static let failure = "AI stub failure"
 
     private let listener: NWListener
+    private let isFailing: Bool
 
-    init() throws {
+    init(isFailing: Bool = false) throws {
+        self.isFailing = isFailing
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -22,9 +25,9 @@ nonisolated final class AIServerStub: @unchecked Sendable {
 
     /// 开始监听并返回服务地址
     func start() async throws -> String {
-        listener.newConnectionHandler = { connection in
+        listener.newConnectionHandler = { [self] connection in
             connection.start(queue: .main)
-            Self.answer(connection, received: Data())
+            answer(connection, received: Data())
         }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             listener.stateUpdateHandler = { [listener] state in
@@ -45,11 +48,12 @@ nonisolated final class AIServerStub: @unchecked Sendable {
     }
 
     func stop() {
+        listener.newConnectionHandler = nil
         listener.cancel()
     }
 
-    private static func answer(_ connection: NWConnection, received: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, isComplete, error in
+    private func answer(_ connection: NWConnection, received: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [self] data, _, isComplete, error in
             let received = received + (data ?? Data())
             guard let paths = filePaths(in: received) else {
                 // 请求体还没收完
@@ -57,16 +61,18 @@ nonisolated final class AIServerStub: @unchecked Sendable {
                 return
             }
             let results = paths.map { path in
-                ["filePath": path, "correctedTitle": title, "correctedGenre": genre, "status": "SUCCESS"]
+                isFailing
+                    ? ["filePath": path, "status": "FAILED", "errorMessage": Self.failure]
+                    : ["filePath": path, "status": "SUCCESS", "correctedTitle": Self.title, "correctedGenre": Self.genre]
             }
-            let stats = ["totalFiles": paths.count, "successCount": paths.count, "failedCount": 0]
+            let stats = ["totalFiles": paths.count, "successCount": isFailing ? 0 : paths.count, "failedCount": isFailing ? paths.count : 0]
             let body = try! JSONSerialization.data(withJSONObject: ["results": results, "stats": stats, "fromCache": false])
             let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
         }
     }
 
-    private static func filePaths(in request: Data) -> [String]? {
+    private func filePaths(in request: Data) -> [String]? {
         guard let head = request.range(of: Data("\r\n\r\n".utf8)),
               let body = try? JSONSerialization.jsonObject(with: request[head.upperBound...]) as? [String: Any],
               let files = body["files"] as? [[String: Any]] else { return nil }

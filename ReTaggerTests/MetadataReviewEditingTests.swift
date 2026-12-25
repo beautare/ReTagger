@@ -225,4 +225,59 @@ struct MetadataReviewEditingTests {
             #expect(try await onDisk(controller.files[2], coordinator).originalGenre == AIServerStub.genre)
         }
     }
+
+    /// 选中的全是待确认曲目时重新生成建议；和未处理的曲目混选时跳过它们，不多扣点数
+    @Test func retryingAIReplacesPendingSuggestions() async throws {
+        let server = try AIServerStub()
+        let backendURL = try await server.start()
+        defer { server.stop() }
+
+        try await withReviewTable(["a.flac", "b.flac"], checked: ["a.flac": [.title]], backendURL: backendURL, review: {
+            guard $0.fileName == "a.flac" else { return }
+            $0.correctedTitle = "AI Title"
+            $0.correctedGenre = "AI Genre"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            controller.onMenuAction?(.processAI, Set(controller.files.map(\.id)))
+            try await wait { controller.files[1].processingState == .awaitingConfirmation }
+            #expect(controller.files[0].correctedTitle == "AI Title")
+
+            controller.onMenuAction?(.processAI, [controller.files[0].id])
+            try await wait { controller.files[0].correctedTitle == AIServerStub.title }
+            #expect(controller.files[0].processingState == .awaitingConfirmation)
+
+            // 之前取消勾选的流派仍然不写。替身给 b 的标题相同，先放弃它，免得被当成同名冲突
+            controller.onDiscardAction?(controller.files[1])
+            controller.onConfirmAction?(controller.files[0])
+            try await wait { controller.files[0].processingState == .completed }
+            let onDisk = try await onDisk(controller.files[0], coordinator)
+            #expect(onDisk.originalTitle == AIServerStub.title)
+            #expect(onDisk.originalGenre == "Rock")
+        }
+    }
+
+    @Test func failedRetryKeepsSuggestionsAndSelection() async throws {
+        let server = try AIServerStub(isFailing: true)
+        let backendURL = try await server.start()
+        defer { server.stop() }
+
+        try await withReviewTable(["a.flac"], checked: ["a.flac": [.title]], backendURL: backendURL, review: {
+            $0.correctedTitle = "AI Title"
+            $0.correctedGenre = "AI Genre"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            controller.onMenuAction?(.processAI, [controller.files[0].id])
+            try await wait { coordinator.errorMessage?.contains(AIServerStub.failure) == true }
+            #expect(controller.files[0].processingState == .awaitingConfirmation)
+            #expect(controller.files[0].correctedTitle == "AI Title")
+
+            controller.onConfirmAction?(controller.files[0])
+            try await wait { controller.files[0].processingState == .completed }
+            let onDisk = try await onDisk(controller.files[0], coordinator)
+            #expect(onDisk.originalTitle == "AI Title")
+            #expect(onDisk.originalGenre == "Rock")
+        }
+    }
 }

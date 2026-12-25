@@ -282,11 +282,11 @@ extension MetadataReviewView {
             return
         }
 
-        // 与右键菜单的启用条件保持一致：跳过处理中与待确认的条目，
-        // 避免混合选择时把不该处理的行送去 AI（并多扣点数）
-        let selectedItems = resolveSelection(selection).filter { metadata in
-            [.pending, .failed, .userModified, .completed].contains(metadata.processingState)
-        }
+        // 混合选择时跳过待确认的条目，避免把不该处理的行送去 AI（并多扣点数）；
+        // 选中的全是待确认条目，则是要为它们重新生成建议
+        let candidates = resolveSelection(selection).filter { $0.processingState != .processing }
+        let unreviewedItems = candidates.filter { $0.processingState != .awaitingConfirmation }
+        let selectedItems = unreviewedItems.isEmpty ? candidates : unreviewedItems
         guard !selectedItems.isEmpty else { return }
         
         // 点数前置检查
@@ -343,13 +343,22 @@ extension MetadataReviewView {
                 }
 
                 await MainActor.run {
+                    var reprocessed: Set<AudioMetadata.ID> = []
                     for updatedItem in updatedItems {
-                        if let index = currentFiles.firstIndex(where: { $0.id == updatedItem.id }) {
+                        guard let index = currentFiles.firstIndex(where: { $0.id == updatedItem.id }) else { continue }
+                        if updatedItem.processingState == .failed, previousStates[updatedItem.id] == .awaitingConfirmation {
+                            // 重试失败：保留原来的建议和勾选，只提示原因
+                            currentFiles[index].processingState = .awaitingConfirmation
+                            coordinator.setError(
+                                localizationManager.string("error.ai.processing_failed", arguments: updatedItem.error ?? "")
+                            )
+                        } else {
                             currentFiles[index] = updatedItem
+                            reprocessed.insert(updatedItem.id)
                         }
                     }
                     coordinator.audioFiles = currentFiles
-                    synchronizeFieldSelectionsWithFiles(reprocessed: Set(updatedItems.map(\.id)))
+                    synchronizeFieldSelectionsWithFiles(reprocessed: reprocessed)
 
                     isProcessing = false
                     processingProgress = 1.0
