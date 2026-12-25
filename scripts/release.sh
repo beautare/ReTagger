@@ -195,10 +195,13 @@ info "Step 2/4: 构建验证..."
 
 BUILD_LOG="${PROJECT_ROOT}/build_release.log"
 
+# 这里只验证能否编译，不签名：正式包的签名在打包和提审时进行，
+# 不该因为本机开发证书换新、描述文件还没更新而中断发布
 if xcodebuild \
     -project "${PROJECT_ROOT}/ReTagger.xcodeproj" \
     -scheme "$SCHEME" \
     -configuration "$CONFIGURATION" \
+    CODE_SIGNING_ALLOWED=NO \
     build \
     > "$BUILD_LOG" 2>&1; then
     ok "构建成功"
