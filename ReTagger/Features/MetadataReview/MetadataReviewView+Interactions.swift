@@ -349,7 +349,7 @@ extension MetadataReviewView {
                         }
                     }
                     coordinator.audioFiles = currentFiles
-                    synchronizeFieldSelectionsWithFiles()
+                    synchronizeFieldSelectionsWithFiles(reprocessed: Set(updatedItems.map(\.id)))
 
                     isProcessing = false
                     processingProgress = 1.0

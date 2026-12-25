@@ -489,7 +489,7 @@ extension MetadataReviewView {
                     processingProgress = 1.0
                     currentFiles = coordinator.audioFiles
                     applySortOrder(sortOrder)
-                    synchronizeFieldSelectionsWithFiles()
+                    synchronizeFieldSelectionsWithFiles(reprocessed: selection)
                     
                     // Auto-scroll to the first item awaiting confirmation
                     if let firstProcessed = currentFiles.first(where: {
@@ -667,22 +667,21 @@ extension MetadataReviewView {
         }
     }
 
+    /// 按曲目的最新状态同步勾选，取消勾选的建议保持取消。
+    /// reprocessed 是刚重新跑过 AI 的曲目：建议已经换新，若一条都没勾上就恢复默认全选
     @MainActor
-    func synchronizeFieldSelectionsWithFiles() {
-        // 正在写入的曲目保留勾选，写完后仍要按它处理剩余建议
-        let processingIDs = Set(currentFiles.filter { $0.processingState == .processing }.map(\.id))
-        var updatedSelections = fieldSelections.filter { processingIDs.contains($0.key) }
+    func synchronizeFieldSelectionsWithFiles(reprocessed: Set<AudioMetadata.ID> = []) {
+        var updatedSelections: [AudioMetadata.ID: Set<MetadataField>] = [:]
 
-        for metadata in currentFiles where metadata.processingState == .awaitingConfirmation {
-            let available = Set(MetadataField.relevantFields(for: metadata))
-            if available.isEmpty {
-                updateProcessingState(metadataID: metadata.id, to: .completed)
-                continue
+        for metadata in currentFiles {
+            var selection = MetadataField.selection(fieldSelections[metadata.id], afterUpdating: metadata)
+            if selection?.isEmpty == true, reprocessed.contains(metadata.id) {
+                selection = MetadataField.selection(nil, afterUpdating: metadata)
             }
-            let defaultSelection = available
-            let existing = fieldSelections[metadata.id] ?? defaultSelection
-            let sanitized = existing.intersection(available)
-            updatedSelections[metadata.id] = sanitized.isEmpty ? defaultSelection : sanitized
+            updatedSelections[metadata.id] = selection
+            if metadata.processingState == .awaitingConfirmation, selection == nil {
+                updateProcessingState(metadataID: metadata.id, to: .completed)
+            }
         }
 
         fieldSelections = updatedSelections

@@ -1,0 +1,75 @@
+//
+//  AIServerStub.swift
+//  ReTaggerTests
+//
+//  只监听本机的 AI 服务替身：给请求里的每首歌返回同样的标题和流派建议
+//
+
+import Foundation
+import Network
+
+nonisolated final class AIServerStub: @unchecked Sendable {
+    static let title = "AI New Title"
+    static let genre = "AI New Genre"
+
+    private let listener: NWListener
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    /// 开始监听并返回服务地址
+    func start() async throws -> String {
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            Self.answer(connection, received: Data())
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume()
+                case .failed(let error):
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: .main)
+        }
+        return "http://127.0.0.1:\(listener.port!.rawValue)"
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    private static func answer(_ connection: NWConnection, received: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, isComplete, error in
+            let received = received + (data ?? Data())
+            guard let paths = filePaths(in: received) else {
+                // 请求体还没收完
+                if error == nil, !isComplete { answer(connection, received: received) }
+                return
+            }
+            let results = paths.map { path in
+                ["filePath": path, "correctedTitle": title, "correctedGenre": genre, "status": "SUCCESS"]
+            }
+            let stats = ["totalFiles": paths.count, "successCount": paths.count, "failedCount": 0]
+            let body = try! JSONSerialization.data(withJSONObject: ["results": results, "stats": stats, "fromCache": false])
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+
+    private static func filePaths(in request: Data) -> [String]? {
+        guard let head = request.range(of: Data("\r\n\r\n".utf8)),
+              let body = try? JSONSerialization.jsonObject(with: request[head.upperBound...]) as? [String: Any],
+              let files = body["files"] as? [[String: Any]] else { return nil }
+        return files.compactMap { $0["filePath"] as? String }
+    }
+}

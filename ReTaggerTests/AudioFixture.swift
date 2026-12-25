@@ -59,13 +59,15 @@ enum AudioFixture {
     }
 }
 
-/// 临时工作区与协调器，files 为相对路径。协调器会把最近目录等写入应用设置，测试结束后还原
+/// 临时工作区与协调器，files 为相对路径。协调器会把最近目录等写入应用设置，测试结束后还原。
+/// backendURL 默认指向不通的本机端口，请求也只带测试令牌，不会碰到真实后端和账号
 @MainActor
 func withAudioWorkspace(
     _ files: [String],
+    backendURL: String = "http://127.0.0.1:9",
     _ body: (AppCoordinator, URL) async throws -> Void
 ) async throws {
-    let defaultsKeys = ["ReTagger.AppSettings", "lastPlayingTrackTime"]
+    let defaultsKeys = ["ReTagger.AppSettings", "lastPlayingTrackTime", "vip.retagger.deviceToken"]
     let savedDefaults = defaultsKeys.map { UserDefaults.standard.object(forKey: $0) }
     let root = try AudioFixture.makeTemporaryDirectory()
     defer {
@@ -82,8 +84,9 @@ func withAudioWorkspace(
     let backup = root.appendingPathComponent("Backup", isDirectory: true)
     try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
 
+    UserDefaults.standard.set("test-token", forKey: "vip.retagger.deviceToken")
     var settings = AppSettings()
-    settings.backendURL = "http://127.0.0.1:9"
+    settings.backendURL = backendURL
     settings.restoreDirectoryOnLaunch = false
     settings.backupLocation = backup.path
 

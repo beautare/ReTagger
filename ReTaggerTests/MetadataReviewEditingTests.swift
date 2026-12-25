@@ -34,10 +34,11 @@ struct MetadataReviewEditingTests {
     private func withReviewTable(
         _ files: [String],
         checked: [String: Set<MetadataField>] = [:],
+        backendURL: String = "http://127.0.0.1:9",
         review: (inout AudioMetadata) -> Void,
         _ body: (AppCoordinator, ReviewTable) async throws -> Void
     ) async throws {
-        try await withAudioWorkspace(files) { coordinator, workspace in
+        try await withAudioWorkspace(files, backendURL: backendURL) { coordinator, workspace in
             coordinator.selectedDirectory = workspace
             for index in coordinator.audioFiles.indices {
                 review(&coordinator.audioFiles[index])
@@ -191,6 +192,37 @@ struct MetadataReviewEditingTests {
             #expect(unchecked.originalTitle == "AI b.flac")
             #expect(unchecked.originalGenre == "Rock")
             #expect(try await onDisk(controller.files[2], coordinator).originalGenre == "AI Genre")
+        }
+    }
+
+    /// a 全部取消勾选，b 只勾标题。c 跑完 AI 后，a、b 取消的建议不能被带回来写进文件
+    @Test func runningAIOnAnotherTrackKeepsUncheckedSuggestions() async throws {
+        let server = try AIServerStub()
+        let backendURL = try await server.start()
+        defer { server.stop() }
+
+        try await withReviewTable(["a.flac", "b.flac", "c.flac"], checked: ["a.flac": [], "b.flac": [.title]], backendURL: backendURL, review: {
+            guard $0.fileName != "c.flac" else { return }
+            $0.correctedTitle = "AI \($0.fileName)"
+            $0.correctedGenre = "AI Genre"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            controller.onMenuAction?(.processAI, [controller.files[2].id])
+            try await wait { controller.files[2].processingState == .awaitingConfirmation }
+            #expect(controller.files[2].correctedGenre == AIServerStub.genre)
+
+            controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
+            try await wait { controller.files.dropFirst().allSatisfy { $0.processingState == .completed } }
+
+            let untouched = try await onDisk(controller.files[0], coordinator)
+            #expect(controller.files[0].processingState == .awaitingConfirmation)
+            #expect(untouched.originalTitle == "old title")
+            #expect(untouched.originalGenre == "Rock")
+            let titleOnly = try await onDisk(controller.files[1], coordinator)
+            #expect(titleOnly.originalTitle == "AI b.flac")
+            #expect(titleOnly.originalGenre == "Rock")
+            #expect(try await onDisk(controller.files[2], coordinator).originalGenre == AIServerStub.genre)
         }
     }
 }
