@@ -398,16 +398,152 @@ struct MetadataReviewEditingTests {
             $0.processingState = .awaitingConfirmation
         }) { coordinator, table in
             let controller = table.controller
-            let windows = Set(NSApp.windows)
-            defer { NSApp.windows.filter { !windows.contains($0) }.forEach { $0.close() } }
-
             controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
             if sameDirectory {
-                try await Task.sleep(nanoseconds: 500_000_000)
+                _ = try await conflictSheet(table)
                 #expect(controller.files.allSatisfy { $0.processingState == .awaitingConfirmation })
             } else {
                 try await wait { controller.files.allSatisfy { $0.processingState == .completed } }
             }
+        }
+    }
+
+    /// 整批改名里一首要用另一首现在的名字：先写让出名字的那首，不能悄悄加编号
+    @Test func batchRenameWaitsForTheNameToBeFree() async throws {
+        try await withReviewTable(["01.flac", "02.flac"], review: {
+            $0.correctedTitle = "Title \($0.fileName)"
+            $0.suggestedFileName = $0.fileName == "01.flac" ? "02.flac" : "03.flac"
+            $0.processingState = .awaitingConfirmation
+        }) { _, table in
+            let controller = table.controller
+            let directory = controller.files[0].filePath.deletingLastPathComponent()
+            controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
+            try await wait { controller.files.allSatisfy { $0.processingState == .completed } }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == ["02.flac", "03.flac"])
+        }
+    }
+
+    // MARK: - 同名处理窗口
+
+    /// 占着新名字的文件还不在列表里时，也要显示出来，名字以磁盘上的为准
+    @Test func fileOutsideTheListIsShownInTheConflictSheet() async throws {
+        try await withReviewTable(["Album/01.flac"], review: {
+            $0.suggestedFileName = "Song.flac"
+            $0.processingState = .awaitingConfirmation
+        }) { _, table in
+            let controller = table.controller
+            let track = controller.files[0]
+            try AudioFixture.copy(to: track.filePath.deletingLastPathComponent().appendingPathComponent("song.flac"))
+            controller.onConfirmAction?(track)
+
+            let sheet = try await conflictSheet(table)
+            #expect(sheet.actions.count == 2)
+            #expect(Set(controller.files.map(\.fileName)) == ["01.flac", "song.flac"])
+            #expect(controller.files.first { $0.id == track.id }?.processingState == .awaitingConfirmation)
+        }
+    }
+
+    @MainActor
+    private struct ConflictSheet {
+        let window: NSWindow
+
+        /// 点右下角的“应用”
+        func apply() {
+            let location = NSPoint(x: window.frame.width - 40, y: 28)
+            let events = [NSEvent.EventType.leftMouseDown, .leftMouseUp].map {
+                NSEvent.mouseEvent(
+                    with: $0, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )!
+            }
+            NSApp.postEvent(events[1], atStart: false)
+            window.sendEvent(events[0])
+        }
+
+        private func controls<T: NSControl>(_ type: T.Type) -> [T] {
+            func collect(_ view: NSView) -> [T] {
+                (view as? T).map { [$0] } ?? view.subviews.flatMap(collect)
+            }
+            return collect(window.contentView!).sorted {
+                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+            }
+        }
+
+        var names: [NSTextField] { controls(NSTextField.self).filter(\.isEditable) }
+        var actions: [NSSegmentedControl] { controls(NSSegmentedControl.self) }
+
+        func type(_ text: String, row: Int) throws {
+            let field = names[row]
+            window.makeFirstResponder(field)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+
+        func choose(_ segment: Int, row: Int) {
+            actions[row].selectedSegment = segment
+            actions[row].sendAction(actions[row].action, to: actions[row].target)
+        }
+    }
+
+    private func conflictSheet(_ table: ReviewTable) async throws -> ConflictSheet {
+        try await wait { table.tableView.window?.attachedSheet != nil }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        return ConflictSheet(window: try #require(table.tableView.window?.attachedSheet))
+    }
+
+    /// 不同专辑里的同一首歌可以都保留：一次应用全部写完，然后才关闭窗口
+    @Test func conflictSheetWritesEveryTrackBeforeClosing() async throws {
+        try await withReviewTable(["Album/01.flac", "Best/07.flac"], checked: ["01.flac": [.title]], review: {
+            $0.correctedTitle = "Song"
+            $0.suggestedFileName = "Song.flac"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
+            let sheet = try await conflictSheet(table)
+
+            // 没勾选“文件名”建议的曲目，在这里填的名字也要生效；回车只结束输入，不写文件
+            let row = try #require(sheet.names.firstIndex { $0.stringValue == "01" })
+            try sheet.type("My Song", row: row)
+            (sheet.names[row].currentEditor() as? NSTextView)?.insertNewline(nil)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            #expect(controller.files.allSatisfy { $0.processingState == .awaitingConfirmation })
+
+            sheet.apply()
+            try await wait { table.tableView.window?.attachedSheet == nil }
+            #expect(controller.files.allSatisfy { $0.processingState == .completed })
+            #expect(Set(controller.files.map(\.fileName)) == ["My Song.flac", "Song.flac"])
+            for track in controller.files {
+                #expect(try await onDisk(track, coordinator).originalTitle == "Song")
+            }
+        }
+    }
+
+    /// 写不进去的留在窗口里，处理好文件后可以直接再点一次
+    @Test func failedConflictWriteStaysInTheSheet() async throws {
+        try await withReviewTable(["Album/01.flac", "Best/07.flac"], review: {
+            $0.correctedTitle = "Song"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            let locked = try #require(controller.files.first { $0.fileName == "07.flac" })
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: locked.filePath.path)
+
+            controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
+            let sheet = try await conflictSheet(table)
+            sheet.apply()
+            try await wait { controller.files.first { $0.fileName == "01.flac" }?.processingState == .completed }
+            try await wait { controller.files.first { $0.id == locked.id }?.processingState == .awaitingConfirmation }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            #expect(table.tableView.window?.attachedSheet != nil)
+            #expect(coordinator.errorMessage == nil)
+            #expect(sheet.actions.count == 1) // 写好的那首不能再选
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.filePath.path)
+            sheet.apply()
+            try await wait { table.tableView.window?.attachedSheet == nil }
+            #expect(controller.files.allSatisfy { $0.processingState == .completed })
         }
     }
 }

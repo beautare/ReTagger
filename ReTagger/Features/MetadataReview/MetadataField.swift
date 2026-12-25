@@ -119,6 +119,12 @@ enum MetadataField: String, CaseIterable, Identifiable {
         allCases.filter { $0.isRelevant(for: metadata) }
     }
 
+    /// 确认时会写入的字段：用户没动过勾选就是全部建议
+    static func selectedFields(of metadata: AudioMetadata, selection: Set<MetadataField>?) -> Set<MetadataField> {
+        let available = Set(relevantFields(for: metadata))
+        return (selection ?? available).intersection(available)
+    }
+
     /// 曲目更新后应保留的勾选：仍在的建议保持用户的选择，包括全部取消勾选；没有待确认的建议时返回 nil
     static func selection(
         _ current: Set<MetadataField>?,
@@ -164,17 +170,22 @@ enum MetadataField: String, CaseIterable, Identifiable {
 extension AudioMetadata {
     /// 确认所选字段后的状态：所选建议成为正式标签，未选中的建议全部丢弃
     func confirming(_ fields: Set<MetadataField>) -> AudioMetadata {
-        var confirmed = self
-        for field in MetadataField.allCases {
-            if fields.contains(field) {
-                field.applySelection(to: &confirmed)
-            } else {
-                field.discardSuggestion(on: &confirmed)
-            }
+        var confirmed = keepingSuggestions(fields)
+        for field in fields {
+            field.applySelection(to: &confirmed)
         }
         confirmed.processingState = .completed
         confirmed.error = nil
         return confirmed
+    }
+
+    /// 只留下所选字段的建议，其余丢弃
+    func keepingSuggestions(_ fields: Set<MetadataField>) -> AudioMetadata {
+        var kept = self
+        for field in MetadataField.allCases where !fields.contains(field) {
+            field.discardSuggestion(on: &kept)
+        }
+        return kept
     }
 
     /// 用户手动改写某个字段后的状态：以用户输入为准，丢弃该字段的 AI 建议，其余建议继续等待确认

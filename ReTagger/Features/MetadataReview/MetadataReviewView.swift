@@ -48,7 +48,9 @@ struct MetadataReviewView: View {
     @State var searchText: String = ""
     @State var isShowingBackupAccessDeniedAlert = false
     @State var isShowingConflictResolution = false
-    @State var pendingConflicts: [ConflictGroup] = []
+    @State var conflictPlan = ConflictPlan()
+    /// 正在按冲突窗口里的选择移走和写入文件
+    @State var isApplyingConflicts = false
     /// 表格与详情面板是否使用左右分栏布局（由宽度断点驱动，带动画切换）
     @State var isInlineLayout: Bool = true
     /// 右侧详情面板的绝对宽度，在 inline ↔ stacked 布局切换时保持记忆
@@ -534,22 +536,15 @@ struct MetadataReviewView: View {
                 secondaryButton: .cancel(Text(localizationManager.string("common.cancel")))
             )
         }
-        .conflictResolutionWindow(
-            isPresented: $isShowingConflictResolution,
-            conflicts: $pendingConflicts,
-            allFiles: $currentFiles,
-            localizationManager: localizationManager,
-            onWriteAndKeep: { metadata in
-                writeConflictFile(metadata)
-            },
-            onDelete: { metadata in
-                deleteConflictFile(metadata)
-            },
-            onClose: {
-                isShowingConflictResolution = false
-                pendingConflicts = []
-            }
-        )
+        .sheet(isPresented: $isShowingConflictResolution) {
+            ConflictResolutionSheet(
+                plan: $conflictPlan,
+                currentFiles: $currentFiles,
+                isPresented: $isShowingConflictResolution,
+                isApplying: $isApplyingConflicts,
+                onApply: applyConflictPlan
+            )
+        }
     }
 }
 
@@ -629,143 +624,4 @@ extension MetadataReviewView {
         .environmentObject(coordinator.playbackController)
         .environmentObject(coordinator.playbackController.timelineStore)
         .environmentObject(coordinator.playbackController.spectrumDataStore)
-}
-
-// MARK: - Custom Floating Window for Conflict Resolution
-
-struct ConflictResolutionWindowModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    @Binding var conflicts: [ConflictGroup]
-    @Binding var allFiles: [AudioMetadata]
-    let localizationManager: LocalizationManager
-    let onWriteAndKeep: (AudioMetadata) -> Void
-    let onDelete: (AudioMetadata) -> Void
-    let onClose: () -> Void
-
-    @EnvironmentObject private var coordinator: AppCoordinator
-    @State private var windowController: NSWindowController?
-    @State private var closeObserverToken: NSObjectProtocol?
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: isPresented) { show in
-                if show {
-                    presentWindow()
-                } else {
-                    dismissWindow()
-                }
-            }
-    }
-
-    private func presentWindow() {
-        guard windowController == nil else { return }
-        
-        let sheetView = ConflictResolutionSheet(
-            conflicts: $conflicts,
-            allFiles: $allFiles,
-            onWriteAndKeep: onWriteAndKeep,
-            onDelete: onDelete,
-            onClose: {
-                isPresented = false
-                onClose()
-            }
-        )
-        .environmentObject(localizationManager)
-        .environmentObject(coordinator)
-
-        let hostingController = NSHostingController(rootView: sheetView)
-        
-        let newWindow = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
-            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        newWindow.titleVisibility = .hidden
-        newWindow.titlebarAppearsTransparent = true
-        newWindow.isMovableByWindowBackground = true
-        newWindow.backgroundColor = NSColor.windowBackgroundColor
-        newWindow.contentViewController = hostingController
-        newWindow.minSize = NSSize(width: 800, height: 450)
-        newWindow.maxSize = NSSize(width: 1400, height: 900)
-        newWindow.isReleasedWhenClosed = false
-        newWindow.isFloatingPanel = false
-        
-        // 隐藏原生的红绿灯按钮，使其看起来像一个纯粹的弹窗(Sheet)
-        newWindow.standardWindowButton(.closeButton)?.isHidden = true
-        newWindow.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        newWindow.standardWindowButton(.zoomButton)?.isHidden = true
-        
-        let desiredSize = NSSize(width: 900, height: 600)
-        newWindow.setContentSize(desiredSize)
-        
-        // 设置初始位置为居中（如果存在主窗口，则相对于主窗口居中）
-        if let mainWindow = NSApp.windows.first(where: { $0.isMainWindow || $0.identifier?.rawValue == "MainWindow" }) {
-            let centerX = mainWindow.frame.midX - (desiredSize.width / 2)
-            let centerY = mainWindow.frame.midY - (desiredSize.height / 2)
-            newWindow.setFrameOrigin(NSPoint(x: centerX, y: centerY))
-        } else {
-            newWindow.center()
-        }
-        
-        // 设置 level 保证处于主窗口上层，类似于 modal 提示
-        newWindow.level = .floating
-        
-        let controller = NSWindowController(window: newWindow)
-        controller.showWindow(nil)
-        
-        self.windowController = controller
-
-        // 监听窗口关闭通知；token 必须在触发后移除，
-        // 否则反复开关冲突窗口会在 NotificationCenter 里累积观察者
-        closeObserverToken = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: newWindow,
-            queue: .main
-        ) { _ in
-            if isPresented {
-                isPresented = false
-                onClose()
-            }
-            self.windowController = nil
-            removeCloseObserver()
-        }
-    }
-
-    private func removeCloseObserver() {
-        if let token = closeObserverToken {
-            NotificationCenter.default.removeObserver(token)
-            closeObserverToken = nil
-        }
-    }
-
-    private func dismissWindow() {
-        // close() 会同步触发 willClose 观察者，由其完成 token 清理
-        windowController?.window?.close()
-        windowController = nil
-    }
-}
-
-extension View {
-    func conflictResolutionWindow(
-        isPresented: Binding<Bool>,
-        conflicts: Binding<[ConflictGroup]>,
-        allFiles: Binding<[AudioMetadata]>,
-        localizationManager: LocalizationManager,
-        onWriteAndKeep: @escaping (AudioMetadata) -> Void,
-        onDelete: @escaping (AudioMetadata) -> Void,
-        onClose: @escaping () -> Void
-    ) -> some View {
-        self.modifier(
-            ConflictResolutionWindowModifier(
-                isPresented: isPresented,
-                conflicts: conflicts,
-                allFiles: allFiles,
-                localizationManager: localizationManager,
-                onWriteAndKeep: onWriteAndKeep,
-                onDelete: onDelete,
-                onClose: onClose
-            )
-        )
-    }
 }

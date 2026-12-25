@@ -64,16 +64,14 @@ extension MetadataReviewView {
             return
         }
 
-        let availableFields = Set(MetadataField.relevantFields(for: metadata))
-        guard !availableFields.isEmpty else {
+        guard !MetadataField.relevantFields(for: metadata).isEmpty else {
             coordinator.setError(
                 localizationManager.string("error.confirmation.no_fields")
             )
             return
         }
 
-        let selectedFields = (fieldSelections[metadata.id] ?? availableFields)
-            .intersection(availableFields)
+        let selectedFields = selectedFields(of: metadata)
 
         guard !selectedFields.isEmpty else {
             coordinator.setError(
@@ -82,17 +80,9 @@ extension MetadataReviewView {
             return
         }
 
-        // 冲突检测：单条确认时也需要检查是否与列表中其他文件冲突。
-        // 检测基于“实际将写入”的形态——未勾选字段的建议不会落盘，不参与判定
-        var effectiveMetadata = metadata
-        for field in availableFields.subtracting(selectedFields) {
-            field.discardSuggestion(on: &effectiveMetadata)
-        }
-        let detection = detectConflicts(in: [effectiveMetadata])
-        registerDiscoveredDiskFiles(detection.discoveredDiskFiles)
-        if !detection.groups.isEmpty {
-            pendingConflicts = detection.groups
-            isShowingConflictResolution = true
+        let detection = detectConflicts(writing: [metadata.id])
+        guard detection.plan.groups.isEmpty else {
+            presentConflicts(detection.plan)
             return
         }
 
@@ -135,6 +125,38 @@ extension MetadataReviewView {
                     }
                     coordinator.setError(message)
                 }
+            }
+        }
+    }
+
+    private func selectedFields(of metadata: AudioMetadata) -> Set<MetadataField> {
+        MetadataField.selectedFields(of: metadata, selection: fieldSelections[metadata.id])
+    }
+
+    /// 依次写入多首曲目，一首失败不影响其他。失败的退回原来的状态，建议和勾选都还在，处理好文件后可以直接再确认
+    @MainActor
+    private func writeTracks(
+        _ tracks: [AudioMetadata],
+        applying fields: (AudioMetadata) -> Set<MetadataField>,
+        onEach: (_ track: AudioMetadata, _ error: Error?) -> Void
+    ) async {
+        // 整批算作一次托管操作，全部写完才重扫一次工作区，而不是每写一首就重扫
+        coordinator.beginManagedFileOperation()
+        defer { coordinator.endManagedFileOperation() }
+
+        for track in tracks {
+            let selectedFields = fields(track)
+            pendingConfirmations.insert(track.id)
+            updateProcessingState(metadataID: track.id, to: .processing)
+            do {
+                commitUpdatedMetadata(try await applyMetadataToDisk(track, applying: selectedFields))
+                pendingConfirmations.remove(track.id)
+                onEach(track, nil)
+            } catch {
+                pendingConfirmations.remove(track.id)
+                updateProcessingState(metadataID: track.id, to: track.processingState)
+                Logger.ai.error("写入失败: \(error.localizedDescription, privacy: .public)")
+                onEach(track, error)
             }
         }
     }
@@ -222,30 +244,16 @@ extension MetadataReviewView {
             return
         }
 
-        // 冲突检测：批量确认时检查所有待写入文件之间的冲突。
-        // 检测基于“实际将写入”的形态——剔除未勾选字段的建议后再判定
-        let effectiveTargets = targets.map { metadata -> AudioMetadata in
-            let available = Set(MetadataField.relevantFields(for: metadata))
-            let selected = (fieldSelections[metadata.id] ?? available).intersection(available)
-            var effective = metadata
-            for field in available.subtracting(selected) {
-                field.discardSuggestion(on: &effective)
-            }
-            return effective
+        // 同名的曲目交给处理窗口，其余的继续这次批量写入
+        let detection = detectConflicts(writing: Set(targets.map(\.id)))
+        let targetsByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
+        let writeTargets = detection.writeOrder
+            .filter { detection.plan.entries[$0] == nil }
+            .compactMap { targetsByID[$0] }
+        if !detection.plan.groups.isEmpty {
+            presentConflicts(detection.plan)
         }
-
-        let detection = detectConflicts(in: effectiveTargets)
-        registerDiscoveredDiskFiles(detection.discoveredDiskFiles)
-
-        // 冲突文件交给处理窗口，其余文件继续本次批量写入，不再整批中断
-        var writeTargets = targets
-        if !detection.groups.isEmpty {
-            pendingConflicts = detection.groups
-            isShowingConflictResolution = true
-            let conflictedIDs = Set(detection.groups.flatMap(\.memberIDs))
-            writeTargets = targets.filter { !conflictedIDs.contains($0.id) }
-            guard !writeTargets.isEmpty else { return }
-        }
+        guard !writeTargets.isEmpty else { return }
 
         isApplyingCorrections = true
         applyProgress = 0.0
@@ -261,54 +269,12 @@ extension MetadataReviewView {
                 return
             }
 
-            // 整批算作一次托管操作，全部写完才重扫一次工作区，而不是每写一首就重扫
-            coordinator.beginManagedFileOperation()
-            defer { coordinator.endManagedFileOperation() }
-
-            var successes: Int = 0
+            var finishedCount = 0
             var failures: [(AudioMetadata, Error)] = []
-            let totalCount = Double(writeTargets.count)
-
-            for (index, metadata) in writeTargets.enumerated() {
-                let availableFields = Set(MetadataField.relevantFields(for: metadata))
-                let selectedFields = (fieldSelections[metadata.id] ?? availableFields)
-                    .intersection(availableFields)
-
-                guard !selectedFields.isEmpty else {
-                    failures.append((metadata, ReTaggerError.fileSystemError("未选择写入字段")))
-                    await MainActor.run {
-                        applyProgress = Double(index + 1) / totalCount
-                    }
-                    continue
-                }
-
-                await MainActor.run {
-                    pendingConfirmations.insert(metadata.id)
-                    updateProcessingState(metadataID: metadata.id, to: .processing)
-                }
-
-                do {
-                    let updatedMetadata = try await applyMetadataToDisk(
-                        metadata,
-                        applying: selectedFields
-                    )
-
-                    await MainActor.run {
-                        successes += 1
-                        pendingConfirmations.remove(metadata.id)
-                        commitUpdatedMetadata(updatedMetadata)
-                        applyProgress = Double(index + 1) / totalCount
-                    }
-                } catch {
-                    await MainActor.run {
-                        pendingConfirmations.remove(metadata.id)
-                        // 和单首确认一样退回待确认，建议和勾选都还在，处理好文件后可以直接再确认
-                        updateProcessingState(metadataID: metadata.id, to: .awaitingConfirmation)
-                        Logger.ai.error("应用 AI 修正失败: \(error.localizedDescription, privacy: .public)")
-                        failures.append((metadata, error))
-                        applyProgress = Double(index + 1) / totalCount
-                    }
-                }
+            await writeTracks(writeTargets, applying: selectedFields) { metadata, error in
+                finishedCount += 1
+                applyProgress = Double(finishedCount) / Double(writeTargets.count)
+                if let error { failures.append((metadata, error)) }
             }
 
             await MainActor.run {
@@ -323,7 +289,7 @@ extension MetadataReviewView {
                         localizationManager.string("error.batch.partial_write_failure", arguments: message)
                     )
                 } else {
-                    Logger.ai.info("成功确认 \(successes) 个文件的 AI 修正")
+                    Logger.ai.info("成功确认 \(finishedCount) 个文件的 AI 修正")
                 }
             }
         }
@@ -689,129 +655,40 @@ extension MetadataReviewView {
 
     // MARK: - 同名冲突检测与解决
 
-    /// 检测即将写入的文件中是否存在同名冲突。
-    /// 检测维度：1) finalTitle + finalArtist 逻辑重复；2) 目标文件名完全相同。
-    /// 纯检测无副作用：磁盘上发现的未跟踪同名文件通过 discoveredDiskFiles 返回，
-    /// 由调用方决定是否并入列表
-    func detectConflicts(
-        in targets: [AudioMetadata]
-    ) -> (groups: [ConflictGroup], discoveredDiskFiles: [AudioMetadata]) {
-        let targetIDs = Set(targets.map(\.id))
-        // 目标文件用调用方传入的“实际将写入”副本参与判定，
-        // 而非 currentFiles 里含全部建议的原始数据
-        let targetsByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
-
-        // ── 维度 1：逻辑重复 — finalTitle + finalArtist ──
-        // 仅在 .awaitingConfirmation 文件之间检测（它们即将被修正）
-        let allConfirmable = currentFiles
-            .map { targetsByID[$0.id] ?? $0 }
-            .filter { $0.processingState == .awaitingConfirmation }
-        var titleArtistMap: [String: [AudioMetadata.ID]] = [:]
-        for metadata in allConfirmable {
-            let title = (metadata.finalTitle ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let artist = (metadata.finalArtist ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-
-            guard !title.isEmpty && !artist.isEmpty else { continue }
-            let key = "\(artist)||||\(title)"
-            titleArtistMap[key, default: []].append(metadata.id)
-        }
-
-        // ── 维度 2：磁盘真实存在性检查 ──
-        let fileManager = FileManager.default
-        var newDiskFiles: [AudioMetadata] = []
-        for metadata in targets {
-            let effectiveFileName = (metadata.suggestedFileName ?? metadata.fileName).decomposedStringWithCanonicalMapping
-            let isCaseOnlyChange = metadata.filePath.lastPathComponent.lowercased() == effectiveFileName.lowercased()
-            
-            if !isCaseOnlyChange && metadata.fileName.decomposedStringWithCanonicalMapping != effectiveFileName {
-                let destURL = metadata.filePath.deletingLastPathComponent().appendingPathComponent(effectiveFileName)
-                if fileManager.fileExists(atPath: destURL.path) {
-                    let destPathNFD = destURL.standardizedFileURL.path.decomposedStringWithCanonicalMapping
-                    let alreadyTracked = currentFiles.contains(where: { 
-                        $0.filePath.standardizedFileURL.path.decomposedStringWithCanonicalMapping == destPathNFD 
-                    })
-                    let alreadyAdded = newDiskFiles.contains(where: { 
-                        $0.filePath.standardizedFileURL.path.decomposedStringWithCanonicalMapping == destPathNFD 
-                    })
-                    
-                    if !alreadyTracked && !alreadyAdded {
-                        let secureDestURL = coordinator.resolveSecurityScopedURL(for: destURL)
-                        
-                        var onDiskMetadata = AudioMetadata(
-                            filePath: secureDestURL,
-                            fileName: effectiveFileName,
-                            fileSizeBytes: (try? fileManager.attributesOfItem(atPath: secureDestURL.path)[.size] as? Int64) ?? 0
-                        )
-                        onDiskMetadata.processingState = .completed
-                        newDiskFiles.append(contentsOf: AudioMetadata.newEntries(in: [onDiskMetadata], comparedTo: currentFiles))
-                    }
-                }
-            }
-        }
-        
-        // ── 维度 3：文件名重复 ──
-        // 检测范围为 currentFiles 全列表加上磁盘上新发现的同名文件：
-        //   - 待确认文件的有效目标文件名 = suggestedFileName ?? fileName
-        //   - 其他状态文件的有效目标文件名 = fileName（当前实际文件名）
-        // 只有同一目录里的同名才会互相覆盖，不同专辑里的 01.flac 不算冲突。
-        // 键做大小写 + Unicode 规范化归一，与 APFS 的同名判定保持一致
-        var fileNameMap: [String: [AudioMetadata.ID]] = [:]
-        var fileNameDisplay: [String: String] = [:]
-        for metadata in currentFiles.map({ targetsByID[$0.id] ?? $0 }) + newDiskFiles {
-            let effectiveFileName: String
-            if metadata.processingState == .awaitingConfirmation {
-                effectiveFileName = metadata.suggestedFileName ?? metadata.fileName
-            } else {
-                effectiveFileName = metadata.fileName
-            }
-            let key = ConflictGroup.normalizedPathKey(effectiveFileName, besides: metadata)
-            fileNameMap[key, default: []].append(metadata.id)
-            if fileNameDisplay[key] == nil {
-                fileNameDisplay[key] = effectiveFileName
-            }
-        }
-
-        var groups: [ConflictGroup] = []
-        var coveredIDs: Set<AudioMetadata.ID> = []
-
-        // 逻辑重复组（仅保留包含至少一个待写入目标的组）
-        for (key, ids) in titleArtistMap where ids.count >= 2 {
-            guard ids.contains(where: { targetIDs.contains($0) }) else { continue }
-            let parts = key.components(separatedBy: "||||")
-            let group = ConflictGroup(
-                matchKey: .titleArtist(title: parts[1], artist: parts[0]),
-                memberIDs: ids
-            )
-            groups.append(group)
-            coveredIDs.formUnion(ids)
-        }
-
-        // 文件名重复组（排除已被逻辑重复覆盖的，仅保留包含待写入目标的组）
-        for (key, ids) in fileNameMap where ids.count >= 2 {
-            guard ids.contains(where: { targetIDs.contains($0) }) else { continue }
-            let uncoveredIDs = ids.filter { !coveredIDs.contains($0) }
-            if uncoveredIDs.count >= 2 {
-                groups.append(ConflictGroup(
-                    matchKey: .fileName(name: fileNameDisplay[key] ?? key),
-                    memberIDs: uncoveredIDs
-                ))
-            }
-        }
-
-        return (groups, newDiskFiles)
+    private func detectConflicts(writing targets: Set<AudioMetadata.ID>) -> ConflictPlan.Detection {
+        let detection = ConflictPlan.detect(writing: targets, among: currentFiles, selections: fieldSelections)
+        guard !detection.untrackedFiles.isEmpty else { return detection }
+        // 先把占着名字的文件加进列表，用户才看得到是和谁撞名
+        trackDiscoveredFiles(at: detection.untrackedFiles)
+        return ConflictPlan.detect(writing: targets, among: currentFiles, selections: fieldSelections)
     }
 
-    /// 将冲突检测中在磁盘上发现的未跟踪文件并入当前列表（冲突面板依赖 allFiles 呈现它们）
+    private func presentConflicts(_ plan: ConflictPlan) {
+        conflictPlan = plan
+        isShowingConflictResolution = true
+    }
+
+    /// 把检测时在磁盘上发现的文件并入列表。先用只有路径和大小的占位条目，再补读标签和时长供用户比较
     @MainActor
-    func registerDiscoveredDiskFiles(_ files: [AudioMetadata]) {
-        guard !files.isEmpty else { return }
+    private func trackDiscoveredFiles(at urls: [URL]) {
+        let placeholders = urls.map { url in
+            // url 是按新名字拼出来的，大小写可能和磁盘上的不同；要用真实文件名，重扫后才认得出是同一个文件
+            let values = try? url.resourceValues(forKeys: [.nameKey, .fileSizeKey])
+            let fileName = values?.name ?? url.lastPathComponent
+            var placeholder = AudioMetadata(
+                filePath: coordinator.resolveSecurityScopedURL(
+                    for: url.deletingLastPathComponent().appendingPathComponent(fileName)
+                ),
+                fileName: fileName,
+                fileSizeBytes: values?.fileSize.map(Int64.init)
+            )
+            placeholder.processingState = .completed
+            return placeholder
+        }
+        let files = AudioMetadata.newEntries(in: placeholders, comparedTo: currentFiles)
         currentFiles.append(contentsOf: files)
         coordinator.audioFiles = currentFiles
 
-        // 检测阶段构造的占位条目只有路径与大小，异步补读真实标签：
-        // 冲突面板“删谁留谁”的决策依赖标题/歌手/时长等信息
         Task { @MainActor in
             for placeholder in files {
                 guard let real = try? await coordinator.metadataService.readMetadata(from: placeholder.filePath) else {
@@ -849,83 +726,41 @@ extension MetadataReviewView {
         merge(into: &coordinator.audioFiles)
     }
 
-    /// 从冲突解决面板写入单个文件（绕过冲突检测，因为用户已在面板中处理了冲突）。
-    /// 面板中被改名的“已有文件”（completed / pending 等状态）也走此入口
-    func writeConflictFile(_ metadata: AudioMetadata) {
-        let originalState = metadata.processingState
-        guard originalState != .processing else { return }
+    /// 按用户在冲突窗口里选好的方式统一处理：先移走，再依次写入。
+    /// 全部成功才关闭窗口，失败的留在窗口里并写明原因，可以改完再试
+    @MainActor
+    func applyConflictPlan() {
+        guard !isApplyingConflicts else { return }
+        let files = conflictPlan.files(in: currentFiles)
+        let trash = conflictPlan.filesToTrash(in: files)
+        let writes = conflictPlan.writes(in: files)
+        let fields = Dictionary(uniqueKeysWithValues: writes.map { ($0.track.id, $0.fields) })
+        conflictPlan.failure = nil
+        isApplyingConflicts = true
 
-        let availableFields = Set(MetadataField.relevantFields(for: metadata))
-        guard !availableFields.isEmpty else { return }
+        Task { @MainActor in
+            defer { isApplyingConflicts = false }
 
-        let selectedFields = (fieldSelections[metadata.id] ?? availableFields)
-            .intersection(availableFields)
-        guard !selectedFields.isEmpty else { return }
-
-        pendingConfirmations.insert(metadata.id)
-        updateProcessingState(metadataID: metadata.id, to: .processing)
-
-        Task {
-            if await !coordinator.ensureBackupDirectoryAccess() {
-                await MainActor.run {
-                    pendingConfirmations.remove(metadata.id)
-                    restoreConflictWriteFailure(metadata: metadata, originalState: originalState)
-                    isShowingBackupAccessDeniedAlert = true
-                }
+            if !writes.isEmpty, await !coordinator.ensureBackupDirectoryAccess() {
+                conflictPlan.failure = localizationManager.string("alert.backup_access_denied.message")
                 return
             }
 
-            do {
-                let updatedMetadata = try await applyMetadataToDisk(
-                    metadata,
-                    applying: selectedFields
+            var hasFailures = false
+            for (file, error) in moveToTrash(trash) {
+                hasFailures = true
+                conflictPlan.recordTrashFailure(of: file.id, describeTrashFailure(for: [file], error: error))
+            }
+            await writeTracks(writes.map(\.track), applying: { fields[$0.id]! }) { track, error in
+                hasFailures = hasFailures || error != nil
+                conflictPlan.recordWrite(
+                    of: track.id,
+                    failure: error.map { describeWriteFailure(for: track, error: $0) }
                 )
-                await MainActor.run {
-                    pendingConfirmations.remove(metadata.id)
-                    commitUpdatedMetadata(updatedMetadata)
-                }
-            } catch {
-                await MainActor.run {
-                    pendingConfirmations.remove(metadata.id)
-                    restoreConflictWriteFailure(metadata: metadata, originalState: originalState)
-                    let message: String
-                    if let retaggerError = error as? ReTaggerError {
-                        message = ErrorPresenter.present(retaggerError, localization: localizationManager).message
-                    } else {
-                        message = localizationManager.string(
-                            "error.write.failed_generic",
-                            arguments: error.localizedDescription
-                        )
-                    }
-                    coordinator.setError(message)
-                }
+            }
+            if !hasFailures {
+                isShowingConflictResolution = false
             }
         }
-    }
-
-    /// 冲突面板写入失败的回滚：候选文件回到待确认；
-    /// “已有文件”还原原状态并撤销面板注入的改名建议，避免凭空多出待确认项
-    @MainActor
-    private func restoreConflictWriteFailure(
-        metadata: AudioMetadata,
-        originalState: AudioMetadata.ProcessingState
-    ) {
-        if originalState == .awaitingConfirmation {
-            updateProcessingState(metadataID: metadata.id, to: .awaitingConfirmation)
-            return
-        }
-        if let index = currentFiles.firstIndex(where: { $0.id == metadata.id }) {
-            currentFiles[index].suggestedFileName = nil
-            currentFiles[index].processingState = originalState
-        }
-        if let index = coordinator.audioFiles.firstIndex(where: { $0.id == metadata.id }) {
-            coordinator.audioFiles[index].suggestedFileName = nil
-            coordinator.audioFiles[index].processingState = originalState
-        }
-    }
-
-    /// 从冲突解决面板删除单个文件
-    func deleteConflictFile(_ metadata: AudioMetadata) {
-        executeTrash(for: [metadata])
     }
 }

@@ -226,6 +226,24 @@ struct SafeDiskWriteTests {
         }
     }
 
+    /// 新名字已被别的文件占用：两个文件都不动，也不自动加编号
+    @Test func takenFileNameStopsTheWrite() async throws {
+        try await withAudioWorkspace(["a.flac", "b.flac"]) { coordinator, workspace in
+            var reviewed = try track("a.flac", in: coordinator)
+            reviewed.correctedTitle = "New Title"
+            reviewed.suggestedFileName = "B.flac"
+            await #expect(throws: ReTaggerError.self) {
+                try await coordinator.commitToDisk(
+                    reviewed.confirming([.title, .fileName]),
+                    renamingTo: reviewed.suggestedFileName,
+                    from: reviewed
+                )
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: workspace.path).sorted() == ["a.flac", "b.flac"])
+            #expect(try await coordinator.metadataService.readMetadata(from: reviewed.filePath).originalTitle == "old title")
+        }
+    }
+
     @Test func failedTagWriteLeavesFileUntouched() async throws {
         try await withAudioWorkspace(["a.flac"]) { coordinator, workspace in
             let corrupted = workspace.appendingPathComponent("corrupted.flac")

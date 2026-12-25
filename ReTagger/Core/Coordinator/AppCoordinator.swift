@@ -923,6 +923,17 @@ class AppCoordinator: ObservableObject {
             _ = activateSecurityScope(for: granted)
         }
 
+        // 名字被占用就整首不写。renameFile 遇到占用会自动加编号，不能让用户没确认过的名字落盘
+        if let newFileName {
+            let destination = parentDirectory.appendingPathComponent(newFileName)
+            guard RenamePlan.pathKey(destination) == RenamePlan.pathKey(originalURL)
+                    || !FileManager.default.fileExists(atPath: destination.path) else {
+                throw ReTaggerError.fileSystemError(
+                    localizationManager.string("error.rename.name_taken", arguments: newFileName as NSString)
+                )
+            }
+        }
+
         var backupURL: URL?
         if settings.createBackups {
             backupURL = try await fileSystemService.createBackup(

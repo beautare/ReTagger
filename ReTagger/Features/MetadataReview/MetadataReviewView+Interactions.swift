@@ -137,36 +137,37 @@ extension MetadataReviewView {
     }
 
     func executeTrash(for items: [AudioMetadata]) {
-        let fileManager = FileManager.default
-        let candidates = items
-        guard !candidates.isEmpty else { return }
+        guard !items.isEmpty else { return }
 
-             if let directory = currentDirectory,
-            !coordinator.activateSecurityScope(for: directory) {
-             coordinator.setError(
-                 localizationManager.string("error.directory_access_missing", arguments: directory.path as NSString)
-             )
-             return
-         }
+        if let directory = currentDirectory,
+           !coordinator.activateSecurityScope(for: directory) {
+            coordinator.setError(
+                localizationManager.string("error.directory_access_missing", arguments: directory.path as NSString)
+            )
+            return
+        }
 
+        let failures = moveToTrash(items)
+        // 其他原因的失败比缺少权限更需要说明，两种都有时只报前者
+        guard let failure = failures.first(where: { !isPermissionFailure($0.1) }) ?? failures.first else { return }
+        let alike = failures.filter { isPermissionFailure($0.1) == isPermissionFailure(failure.1) }
+        coordinator.setError(describeTrashFailure(for: alike.map(\.0), error: failure.1))
+    }
+
+    /// 把文件移到废纸篓并移出列表，返回没能移走的文件和原因
+    func moveToTrash(_ items: [AudioMetadata]) -> [(AudioMetadata, Error)] {
         var removedIDs = Set<AudioMetadata.ID>()
         var failures: [(AudioMetadata, Error)] = []
-        var permissionDenied: [AudioMetadata] = []
 
-        for metadata in candidates {
+        for metadata in items {
             do {
-                try fileManager.trashItem(at: metadata.filePath, resultingItemURL: nil)
+                try FileManager.default.trashItem(at: metadata.filePath, resultingItemURL: nil)
                 // 删除成功后才从播放队列移除；若先移除再删除，
                 // 删除失败时会平白打断当前播放
                 removedIDs.insert(metadata.id)
                 playbackController.remove(metadata)
             } catch {
-                let nsError = error as NSError
-                if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileWriteNoPermissionError {
-                    permissionDenied.append(metadata)
-                } else {
-                    failures.append((metadata, error))
-                }
+                failures.append((metadata, error))
             }
         }
 
@@ -179,20 +180,19 @@ extension MetadataReviewView {
                 coordinator.invalidateCache(for: directory)
             }
         }
+        return failures
+    }
 
-        if !permissionDenied.isEmpty {
-            let names = permissionDenied.map(\.fileName).joined(separator: "、")
-            coordinator.setError(
-                localizationManager.string("error.trash_permission_denied", arguments: names as NSString)
-            )
-        }
+    func describeTrashFailure(for items: [AudioMetadata], error: Error) -> String {
+        let names = items.map(\.fileName).joined(separator: "、") as NSString
+        return isPermissionFailure(error)
+            ? localizationManager.string("error.trash_permission_denied", arguments: names)
+            : localizationManager.string("error.trash_failed", arguments: names, error.localizedDescription as NSString)
+    }
 
-        if let failure = failures.first {
-            let failedNames = failures.map { $0.0.fileName }.joined(separator: "、")
-            coordinator.setError(
-                localizationManager.string("error.trash_failed", arguments: failedNames as NSString, failure.1.localizedDescription as NSString)
-            )
-        }
+    private func isPermissionFailure(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain && error.code == NSFileWriteNoPermissionError
     }
 
     func describeWriteFailure(for metadata: AudioMetadata, error: Error) -> String {
