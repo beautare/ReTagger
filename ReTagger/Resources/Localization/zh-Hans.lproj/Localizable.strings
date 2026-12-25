@@ -146,7 +146,7 @@
 "error.write.filesystem" = "%@：%@";
 "error.write.permission_denied" = "%@：缺少访问权限";
 "error.write.generic" = "%@：%@";
-"error.rename.name_taken" = "文件夹里已经有「%@」，这首没有写入";
+"error.rename.name_taken" = "文件夹里已经有「%@」，这首没有改动";
 "error.write.failed_generic" = "写入失败：%@";
 "error.undo.selection_required" = "请选择至少一个可撤回的曲目。";
 "error.undo.no_record" = "该曲目暂无可撤回的记录。";
@@ -253,7 +253,7 @@
 
 /* Conflict Resolution */
 "conflict.title" = "有 %d 组歌曲同名";
-"conflict.subtitle" = "先为每首选好处理方式。点“应用”之前不会改动任何文件。";
+"conflict.subtitle" = "先为每首选好处理方式。点“应用”之前不会改动这些文件。";
 "conflict.status.clashing" = "会互相覆盖，需要处理";
 "conflict.status.same_song" = "同一首歌，可以都保留";
 "conflict.status.resolved" = "已不重名";

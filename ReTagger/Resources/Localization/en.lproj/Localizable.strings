@@ -146,7 +146,7 @@
 "error.write.filesystem" = "%@: %@";
 "error.write.permission_denied" = "%@ is missing access permission";
 "error.write.generic" = "%@: %@";
-"error.rename.name_taken" = "“%@” already exists in the folder, so this song was not written";
+"error.rename.name_taken" = "“%@” already exists in the folder, so this song was not changed";
 "error.write.failed_generic" = "Write failed: %@";
 "error.undo.selection_required" = "Select at least one track that can be undone.";
 "error.undo.no_record" = "No undo record is available for this track.";
@@ -376,7 +376,7 @@
 
 /* Conflict Resolution */
 "conflict.title" = "Same-name songs: %d group(s)";
-"conflict.subtitle" = "Choose what to do with each song. No files are changed until you click Apply.";
+"conflict.subtitle" = "Choose what to do with each song. These files aren’t changed until you click Apply.";
 "conflict.status.clashing" = "Would overwrite each other";
 "conflict.status.same_song" = "Same song, you can keep them all";
 "conflict.status.resolved" = "No longer clashing";

@@ -27,8 +27,20 @@ struct RenamePlan {
         _ moves: [Move],
         fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
     ) {
-        let currentKeys = moves.map { Self.pathKey($0.from) }
-        let finalKeys = moves.map { $0.to.map(Self.pathKey) }
+        // 整理路径要查磁盘，大曲库里逐首做会卡住界面：同一个文件夹只整理一次，不改名的只算一遍
+        var folderKeys: [Substring: String] = [:]
+        func key(_ url: URL) -> String {
+            let path = url.path
+            let nameStart = path.index(after: path.lastIndex(of: "/")!)
+            let folder = path[..<nameStart]
+            let folderKey = folderKeys[folder] ?? Self.pathKey(url.deletingLastPathComponent())
+            folderKeys[folder] = folderKey
+            return "\(folderKey)/\(Self.normalized(path[nameStart...]))"
+        }
+        let currentKeys = moves.map { key($0.from) }
+        let finalKeys = zip(moves, currentKeys).map { move, currentKey in
+            move.to.map { $0 == move.from ? currentKey : key($0) }
+        }
         let holders = Dictionary(zip(currentKeys, moves.indices), uniquingKeysWith: { first, _ in first })
 
         var claims: [String: [Int]] = [:]
@@ -73,6 +85,10 @@ struct RenamePlan {
 
     /// 判断两个路径是否同名的键：APFS 默认不分大小写，外部文件又常见 NFC/NFD 混杂，统一成 NFD + 小写再比较
     nonisolated static func pathKey(_ url: URL) -> String {
-        url.standardizedFileURL.path.decomposedStringWithCanonicalMapping.lowercased()
+        normalized(url.standardizedFileURL.path)
+    }
+
+    nonisolated private static func normalized(_ text: some StringProtocol) -> String {
+        text.decomposedStringWithCanonicalMapping.lowercased()
     }
 }

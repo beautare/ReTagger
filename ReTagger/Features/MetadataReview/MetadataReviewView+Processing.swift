@@ -27,9 +27,7 @@ extension MetadataReviewView {
             )
             return
         }
-        for metadata in targets {
-            undoTrack(metadata)
-        }
+        undoTracks(targets)
     }
 
     /// 先提交表格里正在输入的内容并等它写完，再确认所选曲目；否则确认会锁定曲目，刚输入的内容随之丢失。
@@ -169,35 +167,56 @@ extension MetadataReviewView {
             return
         }
 
-        // 连续点击只撤回一步；整批确认按开始时的快照写入，其间撤回待确认的曲目会被它覆盖
-        guard canUndo(metadata),
-              !(isApplyingCorrections && metadata.processingState == .awaitingConfirmation) else { return }
+        // 连续点击只撤回一步
+        guard canUndo(metadata) else { return }
+        undoTracks([metadata])
+    }
 
-        pendingUndoRequests.insert(metadata.id)
+    /// 依次撤回多首曲目，一首失败不影响其他
+    private func undoTracks(_ tracks: [AudioMetadata]) {
+        // 整批确认按开始时的快照写入，其间撤回待确认的曲目会被它覆盖
+        let targets = tracks.filter { !(isApplyingCorrections && $0.processingState == .awaitingConfirmation) }
+        guard !targets.isEmpty else { return }
+        pendingUndoRequests.formUnion(targets.map(\.id))
 
-        Task {
-            do {
-                let restoredMetadata = try await coordinator.undoAppliedMetadata(for: metadata.id)
-                await MainActor.run {
-                    pendingUndoRequests.remove(metadata.id)
+        // 一起改过名的几首，原名可能正被另一首用着：让出名字的先撤回
+        let targetsByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
+        let order = RenamePlan(targets.map { track in
+            RenamePlan.Move(
+                id: track.id,
+                from: track.filePath,
+                to: coordinator.undoRecords[track.id]?.last?.originalState.filePath ?? track.filePath
+            )
+        }).order
+
+        Task { @MainActor in
+            // 整批算作一次托管操作，全部撤回后只重扫一次
+            coordinator.beginManagedFileOperation()
+            defer { coordinator.endManagedFileOperation() }
+
+            var failures: [String] = []
+            for metadata in order.compactMap({ targetsByID[$0] }) {
+                do {
+                    let restoredMetadata = try await coordinator.undoAppliedMetadata(for: metadata.id)
                     // 撤回后重新出现的建议默认勾选，其余建议保持用户的选择
                     let reappearedFields = Set(MetadataField.relevantFields(for: restoredMetadata))
                         .subtracting(MetadataField.relevantFields(for: metadata))
                     fieldSelections[metadata.id]?.formUnion(reappearedFields)
                     commitUpdatedMetadata(restoredMetadata)
                     tableSelection = [restoredMetadata.id]
+                } catch {
+                    failures.append(describeWriteFailure(for: metadata, error: error))
                 }
-            } catch {
-                await MainActor.run {
-                    pendingUndoRequests.remove(metadata.id)
-                    coordinator.setError(
-                        localizationManager.string("error.undo.failed", arguments: error.localizedDescription)
-                    )
-                }
+                pendingUndoRequests.remove(metadata.id)
+            }
+            if !failures.isEmpty {
+                coordinator.setError(
+                    localizationManager.string("error.undo.failed", arguments: failures.joined(separator: "；"))
+                )
             }
         }
     }
-    
+
     @MainActor
     func discardTrack(_ metadata: AudioMetadata) {
         guard metadata.processingState == .awaitingConfirmation else { return }

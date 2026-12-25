@@ -444,6 +444,64 @@ struct MetadataReviewEditingTests {
         }
     }
 
+    /// 前一首还在写，就确认另一首新名字相同的：后一首整首不写并提示，不能悄悄加编号
+    @Test func confirmingTheSameNewNameInARowKeepsTheSecondTrack() async throws {
+        try await withReviewTable(["01.flac", "02.flac"], review: {
+            $0.correctedTitle = "Intro"
+            $0.correctedArtist = "Artist \($0.fileName)"
+            $0.suggestedFileName = "Intro.flac"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            let (first, second) = (controller.files[0], controller.files[1])
+            let directory = first.filePath.deletingLastPathComponent()
+            controller.onConfirmAction?(first)
+            controller.onConfirmAction?(second)
+            try await wait { controller.files.first { $0.id == first.id }?.processingState == .completed }
+            try await wait { controller.files.first { $0.id == second.id }?.processingState == .awaitingConfirmation }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == [second.fileName, "Intro.flac"].sorted())
+            #expect(try await onDisk(second, coordinator).originalTitle == "old title")
+            #expect(coordinator.errorMessage?.contains("Intro.flac") == true)
+
+            // 再确认一次就进同名处理窗口
+            controller.onConfirmAction?(try #require(controller.files.first { $0.id == second.id }))
+            _ = try await conflictSheet(table)
+        }
+    }
+
+    /// 01→02、02→03 之后撤回：原名还被另一首用着时不能动它，两首一起撤回则按先后让出名字
+    @Test func undoNeverAddsANumberToTheOldName() async throws {
+        try await withReviewTable(["01.flac", "02.flac"], review: {
+            $0.correctedTitle = "Title \($0.fileName)"
+            $0.suggestedFileName = $0.fileName == "01.flac" ? "02.flac" : "03.flac"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            let directory = controller.files[0].filePath.deletingLastPathComponent()
+            func names() throws -> [String] {
+                try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+            }
+            controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
+            try await wait { controller.files.allSatisfy { $0.processingState == .completed } }
+
+            let last = try #require(controller.files.first { $0.fileName == "03.flac" })
+            controller.onUndoAction?(last)
+            try await wait { coordinator.errorMessage?.contains("02.flac") == true }
+            #expect(try names() == ["02.flac", "03.flac"])
+            #expect(try await onDisk(last, coordinator).originalTitle == "Title 02.flac")
+            coordinator.clearError()
+
+            controller.onMenuAction?(.undoCorrections, Set(controller.files.map(\.id)))
+            try await wait { controller.files.allSatisfy { $0.processingState == .awaitingConfirmation } }
+            #expect(try names() == ["01.flac", "02.flac"])
+            #expect(coordinator.errorMessage == nil)
+            for track in controller.files {
+                #expect(track.correctedTitle == "Title \(track.fileName)")
+                #expect(try await onDisk(track, coordinator).originalTitle == "old title")
+            }
+        }
+    }
+
     // MARK: - 同名处理窗口
 
     /// 占着新名字的文件还不在列表里时，也要显示出来，名字以磁盘上的为准

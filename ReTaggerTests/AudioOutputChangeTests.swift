@@ -6,6 +6,7 @@
 //
 
 import AVFoundation
+import Combine
 import Foundation
 import Testing
 @testable import ReTagger
@@ -82,6 +83,23 @@ struct AudioOutputChangeTests {
             let resumed = preview.currentTime
             #expect((5.0..<8.0).contains(resumed))
             #expect(await eventually { preview.currentTime > resumed + 0.2 })
+        }
+    }
+
+    /// 试听时只有进度在变，不能让整个同名处理窗口每 0.1 秒重绘一次
+    @Test func previewProgressOnlyUpdatesTheClock() async throws {
+        try await withSilentTracks { tracks in
+            let preview = InlineAudioPreview()
+            defer { preview.stop() }
+            preview.togglePlayPause(for: tracks[0])
+            #expect(await eventually { preview.currentTime > 0 })
+
+            var windowUpdates = 0
+            let subscription = preview.objectWillChange.sink { windowUpdates += 1 }
+            defer { subscription.cancel() }
+            let start = preview.currentTime
+            #expect(await eventually { preview.currentTime > start + 0.5 })
+            #expect(windowUpdates == 0)
         }
     }
 

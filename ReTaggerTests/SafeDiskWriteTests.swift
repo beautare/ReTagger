@@ -226,6 +226,19 @@ struct SafeDiskWriteTests {
         }
     }
 
+    /// 检查名字之后才被外部占用：改名直接失败，既不覆盖也不加编号
+    @Test func renamingOntoAnExistingFileFails() async throws {
+        try await withAudioWorkspace(["a.flac", "b.flac"]) { coordinator, workspace in
+            await #expect(throws: ReTaggerError.self) {
+                try await coordinator.fileSystemService.renameFile(
+                    from: workspace.appendingPathComponent("a.flac"), to: "b.flac"
+                )
+            }
+            let names = try FileManager.default.contentsOfDirectory(atPath: workspace.path)
+            #expect(names.sorted() == ["a.flac", "b.flac"])
+        }
+    }
+
     /// 新名字已被别的文件占用：两个文件都不动，也不自动加编号
     @Test func takenFileNameStopsTheWrite() async throws {
         try await withAudioWorkspace(["a.flac", "b.flac"]) { coordinator, workspace in

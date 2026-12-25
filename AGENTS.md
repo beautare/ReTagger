@@ -21,7 +21,7 @@ ReTagger 面向音乐制作与收藏场景，利用 AI 协助批量整理 MP3、
 - **沙盒权限管理**：新增目录或文件的扫描统一由 `AppCoordinator.triggerScan` 发起、`ContentView.performScan` 执行，在其中通过 `AppCoordinator.activateSecurityScope` 激活并持久化权限；切换“包含子文件夹”和外部变更触发的重扫沿用已激活的权限。权限保持到目录被移出工作区或调用 `reset`。
 - **凭据存储**：登录 token 与用户资料统一保存在沙盒保护的 `UserDefaults` 中，不使用系统 Keychain。
 - **安全落盘**：写标签与改名统一走 `AppCoordinator.commitToDisk`（备份、校验、失败还原、可逐步撤回），视图不得直接调用 `writeMetadata` 或 `renameFile`；TagLib 是唯一的标签写入器，写不了就报错并保留原文件，不得重新导出兜底；批量写入在最外层包一次托管操作，整批只重扫一次。
-- **同名处理**：撞名判断和写入先后只由 `RenamePlan` 负责；同一目录里目标文件名相同才必须处理，歌名和歌手相同只作提醒。窗口里的选择记在 `ConflictPlan`，点“应用”后由 `MetadataReviewView.applyConflictPlan` 统一执行，失败的留在窗口里；新名字被占用时整首不写，不得悄悄加编号，扩展名不允许修改。
+- **同名处理**：撞名判断和写入先后只由 `RenamePlan` 负责；同一目录里目标文件名相同才必须处理，歌名和歌手相同只作提醒。窗口里的选择记在 `ConflictPlan`，点“应用”后由 `MetadataReviewView.applyConflictPlan` 统一执行，失败的留在窗口里；写入和撤回前都先占住目标名字，被占用时整首不动并报错，不得悄悄加编号，多首撤回按 `RenamePlan` 的先后进行，扩展名不允许修改。
 - **AI 打标签**：统一走 `MetadataReviewView.processWithAI` 与 `AppCoordinator.startAITagging`，分批提交、逐批合并、失败隔离；停止时等已提交的一批返回并保留结果（后端照常扣点），不得直接取消请求。
 - **音频输出设备变化**：系统会停掉 `AVAudioEngine` 且不会自动恢复，每个引擎都要订阅 `outputDeviceChanges` 并从断点继续。
 - **曲目标识**：`AudioMetadata.id` 在应用自身改名后保持不变；判断文件是否已在列表中按路径，不按 id。

@@ -894,6 +894,22 @@ class AppCoordinator: ObservableObject {
 
     // MARK: - 安全落盘
 
+    /// 正在写入或撤回的曲目将要使用的名字，完成之前其他曲目不能再用
+    private var claimedNames: Set<String> = []
+
+    /// 开始改动文件前先占住新名字。名字已被别的文件占着，或正要被另一首用掉时抛错，此时文件还没有任何改动
+    private func claimName(_ destination: URL, for source: URL) throws -> String {
+        let key = RenamePlan.pathKey(destination)
+        guard !claimedNames.contains(key),
+              key == RenamePlan.pathKey(source) || !FileManager.default.fileExists(atPath: destination.path) else {
+            throw ReTaggerError.fileSystemError(
+                localizationManager.string("error.rename.name_taken", arguments: destination.lastPathComponent as NSString)
+            )
+        }
+        claimedNames.insert(key)
+        return key
+    }
+
     /// 把曲目的新状态写入磁盘：备份 → 写标签 → 校验可播放 → 改名，任何一步失败都从备份还原并抛出错误。
     /// 成功后更新列表并登记撤回记录。AI 确认与手动编辑都必须走这里。
     /// 正在播放的曲目会短暂停顿，写完后从原位置继续
@@ -923,16 +939,10 @@ class AppCoordinator: ObservableObject {
             _ = activateSecurityScope(for: granted)
         }
 
-        // 名字被占用就整首不写。renameFile 遇到占用会自动加编号，不能让用户没确认过的名字落盘
-        if let newFileName {
-            let destination = parentDirectory.appendingPathComponent(newFileName)
-            guard RenamePlan.pathKey(destination) == RenamePlan.pathKey(originalURL)
-                    || !FileManager.default.fileExists(atPath: destination.path) else {
-                throw ReTaggerError.fileSystemError(
-                    localizationManager.string("error.rename.name_taken", arguments: newFileName as NSString)
-                )
-            }
+        let claimedName = try newFileName.map {
+            try claimName(parentDirectory.appendingPathComponent($0), for: originalURL)
         }
+        defer { claimedName.map { _ = claimedNames.remove($0) } }
 
         var backupURL: URL?
         if settings.createBackups {
@@ -1101,6 +1111,9 @@ class AppCoordinator: ObservableObject {
         for directory in affectedDirectories {
             _ = activateSecurityScope(for: directory)
         }
+
+        let claimedName = try claimName(targetURL, for: workingURL)
+        defer { claimedNames.remove(claimedName) }
 
         var trackOnDisk = current
         let suspension = playbackController.suspendIfTrackActive(current)

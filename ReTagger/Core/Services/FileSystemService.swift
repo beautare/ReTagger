@@ -189,14 +189,9 @@ class FileSystemService: FileSystemServiceProtocol {
         Logger.fileSystem.info("Renaming file: \(sourceURL.lastPathComponent) -> \(newName)")
 
         let directory = sourceURL.deletingLastPathComponent()
-        var destinationURL = directory.appendingPathComponent(newName)
+        let destinationURL = directory.appendingPathComponent(newName)
 
         let isCaseOnlyChange = sourceURL.lastPathComponent.lowercased() == newName.lowercased()
-
-        // Handle file conflict if destination already exists and it's not a case-only change
-        if !isCaseOnlyChange && fileManager.fileExists(atPath: destinationURL.path) {
-            destinationURL = try resolveFileConflict(at: destinationURL)
-        }
 
         do {
             if isCaseOnlyChange && sourceURL.lastPathComponent != newName {

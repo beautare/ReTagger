@@ -64,6 +64,17 @@ struct ConflictPlanTests {
         ])
     }
 
+    /// 同一个文件夹写法不同（大小写、重音字符的编码、多余的“..”）也要认出是同一个名字
+    @Test func folderSpellingDoesNotHideAClash() {
+        let files = [
+            track("Caf\u{E9}/01.flac", renamedTo: "Song.flac"),
+            track("CAFE\u{301}/02.flac", renamedTo: "song.flac"),
+            track("Other/../Caf\u{E9}/03.flac", renamedTo: "SONG.flac"),
+            track("Other/04.flac", renamedTo: "Song.flac")
+        ]
+        #expect(detect(files).plan.groups.map(\.entryIDs) == [files.prefix(3).map(\.id)])
+    }
+
     @Test func caseOnlyRenameIsNotAClash() {
         #expect(detect([track("A/song.flac", renamedTo: "Song.flac")]).plan.groups.isEmpty)
     }

@@ -243,8 +243,6 @@ private struct ConflictRow: View {
 
     @EnvironmentObject private var coordinator: AppCoordinator
     @EnvironmentObject private var localizationManager: LocalizationManager
-    /// 拖动中的试听位置，松手才真正跳转，免得每动一下都重新排程
-    @State private var draggedTime: TimeInterval?
 
     var body: some View {
         if let entry = plan.entries[file.id] {
@@ -271,7 +269,7 @@ private struct ConflictRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if preview.activeFileID == file.id, preview.duration > 0 {
-                        previewSlider
+                        PreviewSlider(preview: preview, clock: preview.clock)
                     }
                 }
             }
@@ -383,19 +381,6 @@ private struct ConflictRow: View {
         }
     }
 
-    private var previewSlider: some View {
-        Slider(
-            value: Binding(get: { draggedTime ?? preview.currentTime }, set: { draggedTime = $0 }),
-            in: 0...preview.duration
-        ) { isDragging in
-            guard !isDragging, let time = draggedTime else { return }
-            preview.seek(to: time)
-            draggedTime = nil
-        }
-        .controlSize(.mini)
-        .help(localizationManager.string("conflict.preview.seek"))
-    }
-
     private func describe(_ issue: ConflictPlan.Issue) -> String {
         switch issue {
         case .emptyName: return localizationManager.string("conflict.issue.empty_name")
@@ -405,5 +390,29 @@ private struct ConflictRow: View {
         case .nameTaken(let name): return localizationManager.string("conflict.issue.name_taken", arguments: name as NSString)
         case .nothingKept: return localizationManager.string("conflict.issue.nothing_kept")
         }
+    }
+}
+
+// MARK: - 试听进度
+
+private struct PreviewSlider: View {
+    let preview: InlineAudioPreview
+    @ObservedObject var clock: InlinePreviewClock
+
+    @EnvironmentObject private var localizationManager: LocalizationManager
+    /// 拖动中的试听位置，松手才真正跳转，免得每动一下都重新排程
+    @State private var draggedTime: TimeInterval?
+
+    var body: some View {
+        Slider(
+            value: Binding(get: { draggedTime ?? clock.time }, set: { draggedTime = $0 }),
+            in: 0...preview.duration
+        ) { isDragging in
+            guard !isDragging, let time = draggedTime else { return }
+            preview.seek(to: time)
+            draggedTime = nil
+        }
+        .controlSize(.mini)
+        .help(localizationManager.string("conflict.preview.seek"))
     }
 }

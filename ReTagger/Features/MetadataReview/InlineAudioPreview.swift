@@ -9,10 +9,20 @@ import AVFoundation
 import Combine
 import OSLog
 
+/// 试听进度。每 0.1 秒更新一次，单独成一个对象，只让进度条重绘，不牵连整个窗口
+@MainActor
+final class InlinePreviewClock: ObservableObject {
+    @Published fileprivate(set) var time: TimeInterval = 0
+}
+
 @MainActor
 final class InlineAudioPreview: ObservableObject {
+    let clock = InlinePreviewClock()
+    private(set) var currentTime: TimeInterval {
+        get { clock.time }
+        set { clock.time = newValue }
+    }
     @Published var isPlaying = false
-    @Published var currentTime: TimeInterval = 0
     @Published var duration: TimeInterval = 0
     @Published private(set) var activeFileID: AudioMetadata.ID?
 
