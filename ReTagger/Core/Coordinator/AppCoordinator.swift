@@ -1174,7 +1174,7 @@ class AppCoordinator: ObservableObject {
     func processMetadataWithAI(
         for files: [AudioMetadata],
         options: MetadataProcessingRequest.ProcessingOptions? = nil
-    ) async throws {
+    ) async throws -> [AudioMetadata] {
         guard !files.isEmpty else {
             Logger.ai.warning("没有可处理的文件")
             throw ReTaggerError.aiProcessingFailed("没有可处理的文件")
@@ -1208,11 +1208,8 @@ class AppCoordinator: ObservableObject {
                 )
             }
 
-            // 仅更新本次提交的曲目，保留其他目录中的歌曲
-            let updates = Dictionary(uniqueKeysWithValues: updatedMetadata.map { ($0.id, $0) })
-            self.audioFiles = self.audioFiles.map { updates[$0.id] ?? $0 }
-
-            Logger.ai.info("AI元数据处理完成，成功更新: \(updatedMetadata.count) 个文件")
+            Logger.ai.info("AI元数据处理完成，返回: \(updatedMetadata.count) 个文件")
+            return updatedMetadata
 
         } catch {
             Logger.ai.error("AI元数据处理失败: \(error.localizedDescription)")

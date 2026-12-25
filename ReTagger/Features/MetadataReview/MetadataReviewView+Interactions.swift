@@ -343,22 +343,7 @@ extension MetadataReviewView {
                 }
 
                 await MainActor.run {
-                    var reprocessed: Set<AudioMetadata.ID> = []
-                    for updatedItem in updatedItems {
-                        guard let index = currentFiles.firstIndex(where: { $0.id == updatedItem.id }) else { continue }
-                        if updatedItem.processingState == .failed, previousStates[updatedItem.id] == .awaitingConfirmation {
-                            // 重试失败：保留原来的建议和勾选，只提示原因
-                            currentFiles[index].processingState = .awaitingConfirmation
-                            coordinator.setError(
-                                localizationManager.string("error.ai.processing_failed", arguments: updatedItem.error ?? "")
-                            )
-                        } else {
-                            currentFiles[index] = updatedItem
-                            reprocessed.insert(updatedItem.id)
-                        }
-                    }
-                    coordinator.audioFiles = currentFiles
-                    synchronizeFieldSelectionsWithFiles(reprocessed: reprocessed)
+                    applyAIResults(updatedItems, previousStates: previousStates)
 
                     isProcessing = false
                     processingProgress = 1.0

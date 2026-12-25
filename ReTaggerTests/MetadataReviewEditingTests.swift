@@ -30,11 +30,13 @@ struct MetadataReviewEditingTests {
         }
     }
 
-    /// 在离屏窗口里显示审查界面。review 用来在显示前给曲目加上 AI 建议，checked 是各曲目（按文件名）已勾选的建议，未列出的默认全选
+    /// 在离屏窗口里显示审查界面。review 用来在显示前给曲目加上 AI 建议，checked 是各曲目（按文件名）已勾选的建议，未列出的默认全选。
+    /// bulkAI 为 true 时先弹出工具栏“AI 打标签”对全部曲目的确认框
     private func withReviewTable(
         _ files: [String],
         checked: [String: Set<MetadataField>] = [:],
         backendURL: String = "http://127.0.0.1:9",
+        bulkAI: Bool = false,
         review: (inout AudioMetadata) -> Void,
         _ body: (AppCoordinator, ReviewTable) async throws -> Void
     ) async throws {
@@ -45,7 +47,11 @@ struct MetadataReviewEditingTests {
             }
 
             let selections = coordinator.audioFiles.compactMap { track in checked[track.fileName].map { (track.id, $0) } }
-            let view = MetadataReviewView(fieldSelections: Dictionary(uniqueKeysWithValues: selections))
+            let allTracks = Set(coordinator.audioFiles.map(\.id))
+            let view = MetadataReviewView(
+                fieldSelections: Dictionary(uniqueKeysWithValues: selections),
+                pendingBulkAction: bulkAI ? .init(action: .aiProcess, count: allTracks.count, selection: allTracks) : nil
+            )
                 .environmentObject(coordinator)
                 .environmentObject(coordinator.playbackController)
                 .environmentObject(coordinator.playbackController.timelineStore)
@@ -258,7 +264,7 @@ struct MetadataReviewEditingTests {
     }
 
     @Test func failedRetryKeepsSuggestionsAndSelection() async throws {
-        let server = try AIServerStub(isFailing: true)
+        let server = try AIServerStub(failing: ["a.flac"])
         let backendURL = try await server.start()
         defer { server.stop() }
 
@@ -269,14 +275,48 @@ struct MetadataReviewEditingTests {
         }) { coordinator, table in
             let controller = table.controller
             controller.onMenuAction?(.processAI, [controller.files[0].id])
-            try await wait { coordinator.errorMessage?.contains(AIServerStub.failure) == true }
-            #expect(controller.files[0].processingState == .awaitingConfirmation)
+            // 提示先出现，表格要到下一次界面刷新才更新
+            try await wait {
+                coordinator.errorMessage?.contains(AIServerStub.failure) == true
+                    && controller.files[0].processingState == .awaitingConfirmation
+            }
             #expect(controller.files[0].correctedTitle == "AI Title")
 
             controller.onConfirmAction?(controller.files[0])
             try await wait { controller.files[0].processingState == .completed }
             let onDisk = try await onDisk(controller.files[0], coordinator)
             #expect(onDisk.originalTitle == "AI Title")
+            #expect(onDisk.originalGenre == "Rock")
+        }
+    }
+
+    /// 工具栏批量跑 AI：待确认的 a 失败时保留原来的建议和勾选，b 换成新建议，未处理的 c 照常标记失败
+    @Test func failedBulkAIKeepsSuggestionsAndSelection() async throws {
+        let server = try AIServerStub(failing: ["a.flac", "c.flac"])
+        let backendURL = try await server.start()
+        defer { server.stop() }
+
+        try await withReviewTable(["a.flac", "b.flac", "c.flac"], checked: ["a.flac": [.title]], backendURL: backendURL, bulkAI: true, review: {
+            guard $0.fileName != "c.flac" else { return }
+            $0.correctedTitle = "AI \($0.fileName)"
+            $0.correctedGenre = "AI Genre"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            try await wait { table.tableView.window?.attachedSheet != nil }
+            let sheet = try #require(table.tableView.window?.attachedSheet)
+            sheet.defaultButtonCell?.performClick(nil)
+            try await wait { controller.files[1].correctedTitle == AIServerStub.title }
+
+            #expect(controller.files[0].processingState == .awaitingConfirmation)
+            #expect(controller.files[0].correctedTitle == "AI a.flac")
+            #expect(coordinator.errorMessage?.contains(AIServerStub.failure) == true)
+            #expect(controller.files[2].processingState == .failed)
+
+            controller.onConfirmAction?(controller.files[0])
+            try await wait { controller.files[0].processingState == .completed }
+            let onDisk = try await onDisk(controller.files[0], coordinator)
+            #expect(onDisk.originalTitle == "AI a.flac")
             #expect(onDisk.originalGenre == "Rock")
         }
     }

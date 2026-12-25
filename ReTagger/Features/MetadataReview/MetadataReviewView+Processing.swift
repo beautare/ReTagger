@@ -482,14 +482,13 @@ extension MetadataReviewView {
             }
 
             do {
-                try await coordinator.processMetadataWithAI(for: targetFiles)
+                let results = try await coordinator.processMetadataWithAI(for: targetFiles)
 
                 await MainActor.run {
                     isProcessing = false
                     processingProgress = 1.0
-                    currentFiles = coordinator.audioFiles
+                    applyAIResults(results, previousStates: previousStates)
                     applySortOrder(sortOrder)
-                    synchronizeFieldSelectionsWithFiles(reprocessed: selection)
                     
                     // Auto-scroll to the first item awaiting confirmation
                     if let firstProcessed = currentFiles.first(where: {
@@ -513,6 +512,30 @@ extension MetadataReviewView {
                 }
             }
         }
+    }
+
+    /// 把 AI 结果并入列表并同步勾选，只更新本次处理的曲目。
+    /// 待确认的曲目重试失败时，保留原来的建议和勾选，只提示原因
+    @MainActor
+    func applyAIResults(
+        _ results: [AudioMetadata],
+        previousStates: [AudioMetadata.ID: AudioMetadata.ProcessingState]
+    ) {
+        var reprocessed: Set<AudioMetadata.ID> = []
+        for result in results {
+            guard let index = currentFiles.firstIndex(where: { $0.id == result.id }) else { continue }
+            if result.processingState == .failed, previousStates[result.id] == .awaitingConfirmation {
+                currentFiles[index].processingState = .awaitingConfirmation
+                coordinator.setError(
+                    localizationManager.string("error.ai.processing_failed", arguments: result.error ?? "")
+                )
+            } else {
+                currentFiles[index] = result
+                reprocessed.insert(result.id)
+            }
+        }
+        coordinator.audioFiles = currentFiles
+        synchronizeFieldSelectionsWithFiles(reprocessed: reprocessed)
     }
 
     func applySortOrder(_ order: [KeyPathComparator<AudioMetadata>]) {

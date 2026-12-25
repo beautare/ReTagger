@@ -2,7 +2,7 @@
 //  AIServerStub.swift
 //  ReTaggerTests
 //
-//  只监听本机的 AI 服务替身：给请求里的每首歌返回同样的标题和流派建议，或全部返回失败
+//  只监听本机的 AI 服务替身：给请求里的每首歌返回同样的标题和流派建议，failing 里的文件返回失败
 //
 
 import Foundation
@@ -14,10 +14,10 @@ nonisolated final class AIServerStub: @unchecked Sendable {
     static let failure = "AI stub failure"
 
     private let listener: NWListener
-    private let isFailing: Bool
+    private let failing: Set<String>
 
-    init(isFailing: Bool = false) throws {
-        self.isFailing = isFailing
+    init(failing: Set<String> = []) throws {
+        self.failing = failing
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -61,15 +61,20 @@ nonisolated final class AIServerStub: @unchecked Sendable {
                 return
             }
             let results = paths.map { path in
-                isFailing
+                isFailing(path)
                     ? ["filePath": path, "status": "FAILED", "errorMessage": Self.failure]
                     : ["filePath": path, "status": "SUCCESS", "correctedTitle": Self.title, "correctedGenre": Self.genre]
             }
-            let stats = ["totalFiles": paths.count, "successCount": isFailing ? 0 : paths.count, "failedCount": isFailing ? paths.count : 0]
+            let failedCount = paths.filter(isFailing).count
+            let stats = ["totalFiles": paths.count, "successCount": paths.count - failedCount, "failedCount": failedCount]
             let body = try! JSONSerialization.data(withJSONObject: ["results": results, "stats": stats, "fromCache": false])
             let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
             connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
         }
+    }
+
+    private func isFailing(_ path: String) -> Bool {
+        failing.contains(URL(fileURLWithPath: path).lastPathComponent)
     }
 
     private func filePaths(in request: Data) -> [String]? {
