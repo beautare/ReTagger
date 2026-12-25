@@ -168,9 +168,11 @@ class AIMetadataService: AIMetadataServiceProtocol {
                     baseName = title
                 }
                 
+                // 以“.”开头的文件会被 macOS 隐藏，扫描时也会跳过
                 let sanitizedName = baseName.replacingOccurrences(of: "/", with: "_")
                                             .replacingOccurrences(of: ":", with: "_")
                                             .trimmingCharacters(in: .whitespacesAndNewlines)
+                                            .replacingOccurrences(of: "^\\.", with: "_", options: .regularExpression)
                 
                 let newFileName = sanitizedName.isEmpty ? item.fileName : "\(sanitizedName).\(ext)"
 

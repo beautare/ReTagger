@@ -15,13 +15,20 @@ nonisolated final class AIServerStub: @unchecked Sendable {
     static let failure = "AI stub failure"
 
     private let listener: NWListener
+    private let title: String
     private let failing: Set<String>
     private let failingRequests: [Int: Int]
     private let responseDelay: TimeInterval
     /// 每次请求里的文件名。监听和测试都在主线程，不需要加锁
     private(set) var requests: [[String]] = []
 
-    init(failing: Set<String> = [], failingRequests: [Int: Int] = [:], responseDelay: TimeInterval = 0) throws {
+    init(
+        title: String = AIServerStub.title,
+        failing: Set<String> = [],
+        failingRequests: [Int: Int] = [:],
+        responseDelay: TimeInterval = 0
+    ) throws {
+        self.title = title
         self.failing = failing
         self.failingRequests = failingRequests
         self.responseDelay = responseDelay
@@ -75,7 +82,7 @@ nonisolated final class AIServerStub: @unchecked Sendable {
             let results = paths.map { path in
                 isFailing(path)
                     ? ["filePath": path, "status": "FAILED", "errorMessage": Self.failure]
-                    : ["filePath": path, "status": "SUCCESS", "correctedTitle": Self.title, "correctedGenre": Self.genre]
+                    : ["filePath": path, "status": "SUCCESS", "correctedTitle": title, "correctedGenre": Self.genre]
             }
             let failedCount = paths.filter(isFailing).count
             let stats = ["totalFiles": paths.count, "successCount": paths.count - failedCount, "failedCount": failedCount]

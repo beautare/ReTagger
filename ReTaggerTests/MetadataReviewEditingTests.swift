@@ -290,6 +290,27 @@ struct MetadataReviewEditingTests {
         }
     }
 
+    /// 以“.”开头的文件会被 macOS 隐藏，重扫时也会跳过；标题本身仍按建议原样写入
+    @Test func titleStartingWithADotDoesNotHideTheFile() async throws {
+        let title = "...Baby One More Time"
+        let server = try AIServerStub(title: title)
+        let backendURL = try await server.start()
+        defer { server.stop() }
+
+        try await withReviewTable(["a.flac"], backendURL: backendURL, review: { _ in }) { coordinator, table in
+            let controller = table.controller
+            let directory = controller.files[0].filePath.deletingLastPathComponent()
+            controller.onMenuAction?(.processAI, [controller.files[0].id])
+            try await wait { controller.files[0].processingState == .awaitingConfirmation }
+            controller.onConfirmAction?(controller.files[0])
+            try await wait { controller.files[0].processingState == .completed }
+
+            let rescanned = try await coordinator.loadMetadata(for: directory, includeSubdirectories: true)
+            #expect(rescanned.map(\.fileName) == ["_..Baby One More Time - the beatles _ billy preston.flac"])
+            #expect(rescanned.map(\.originalTitle) == [title])
+        }
+    }
+
     private func confirmBulkAI(_ table: ReviewTable) async throws {
         try await wait { table.tableView.window?.attachedSheet != nil }
         let sheet = try #require(table.tableView.window?.attachedSheet)
