@@ -28,6 +28,17 @@ struct MetadataReviewEditingTests {
             let field = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
             field.stringValue = text
         }
+
+        /// 在顶部搜索框里输入内容
+        func search(_ text: String) throws {
+            func searchField(in view: NSView) -> NSTextField? {
+                if view is NSTableView { return nil }
+                if let field = view as? NSTextField, field.isEditable { return field }
+                return view.subviews.lazy.compactMap { searchField(in: $0) }.first
+            }
+            let content = try #require(tableView.window?.contentView)
+            try #require(searchField(in: content)).replaceTextAsUser(with: text)
+        }
     }
 
     /// 在离屏窗口里显示审查界面。review 用来在显示前给曲目加上 AI 建议，checked 是各曲目（按文件名）已勾选的建议，未列出的默认全选。
@@ -170,6 +181,48 @@ struct MetadataReviewEditingTests {
             let edited = try await onDisk(controller.files[0], coordinator)
             #expect(edited.originalTitle == "User Title")
             #expect(edited.originalGenre == "AI Genre")
+        }
+    }
+
+    /// 几毫秒内连续更新同一首时，表格最后必须显示最新的内容；以前偶尔会停在中间状态，一直显示“处理中”
+    @Test(arguments: [false, true]) func tableShowsTheLastOfSeveralQuickUpdates(searching: Bool) async throws {
+        try await withReviewTable(["a.flac", "b.flac"], review: { _ in }) { coordinator, table in
+            if searching {
+                try table.search("a.flac")
+                try await wait { table.controller.files.count == 1 }
+            }
+            for round in 0..<40 {
+                for state in [AudioMetadata.ProcessingState.processing, .awaitingConfirmation, .completed] {
+                    coordinator.audioFiles[0].originalTitle = "Title \(round)"
+                    coordinator.audioFiles[0].processingState = state
+                    await Task.yield()
+                }
+                try await wait { table.controller.files[0] == coordinator.audioFiles[0] }
+            }
+        }
+    }
+
+    /// 选中的曲目改完后不再符合搜索条件，就从表格里消失并取消选中，免得后面的操作带上看不见的曲目
+    @Test func trackThatNoLongerMatchesTheSearchIsDeselected() async throws {
+        try await withReviewTable(["a.flac", "b.flac"], review: { $0.originalTitle = "wanted" }) { coordinator, table in
+            let controller = table.controller
+            try table.search("wanted")
+            try await Task.sleep(nanoseconds: 300_000_000)
+            for round in 0..<10 {
+                table.tableView.selectRowIndexes([0], byExtendingSelection: false)
+                try await wait { controller.selection == [coordinator.audioFiles[0].id] }
+
+                for title in ["wanted \(round)", "wanted", "renamed"] {
+                    coordinator.audioFiles[0].originalTitle = title
+                    await Task.yield()
+                }
+                try await wait { controller.files == [coordinator.audioFiles[1]] && controller.selection.isEmpty }
+
+                // 重新搜得到时也不会自己恢复选中
+                coordinator.audioFiles[0].originalTitle = "wanted"
+                try await wait { controller.files == coordinator.audioFiles }
+                #expect(controller.selection.isEmpty)
+            }
         }
     }
 
@@ -552,11 +605,7 @@ struct MetadataReviewEditingTests {
         var actions: [NSSegmentedControl] { controls(NSSegmentedControl.self) }
 
         func type(_ text: String, row: Int) throws {
-            let field = names[row]
-            window.makeFirstResponder(field)
-            let editor = try #require(field.currentEditor() as? NSTextView)
-            editor.selectAll(nil)
-            editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            try names[row].replaceTextAsUser(with: text)
         }
 
         func choose(_ segment: Int, row: Int) {
@@ -624,5 +673,15 @@ struct MetadataReviewEditingTests {
             try await wait { table.tableView.window?.attachedSheet == nil }
             #expect(controller.files.allSatisfy { $0.processingState == .completed })
         }
+    }
+}
+
+private extension NSTextField {
+    /// 像用户那样点进输入框，用新内容替换原有内容
+    func replaceTextAsUser(with text: String) throws {
+        window?.makeFirstResponder(self)
+        let editor = try #require(currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 }

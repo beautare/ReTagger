@@ -57,8 +57,7 @@ struct MetadataReviewView: View {
     @State var savedDetailWidth: CGFloat?
     /// 顶部栏的真实可用宽度，用于驱动自适应堆叠
     @State private var topBarWidth: CGFloat = 800
-    /// 缓存的过滤结果，避免计算属性被多次求值
-    @State var cachedFilteredFiles: [AudioMetadata] = []
+    @State private var searchCache = SearchCache()
     /// 防抖后的搜索文本，用于触发实际过滤计算
     @State var debouncedSearchText: String = ""
     
@@ -67,36 +66,27 @@ struct MetadataReviewView: View {
         coordinator.aiTaggingRun != nil
     }
 
-    /// 过滤后的文件列表（读取缓存，不再每次重新计算）
+    /// 过滤后的文件列表，表格直接显示它。
+    /// 必须取用时按最新数据算，不能另存一份再靠 onChange 同步：同一帧内连续更新时
+    /// SwiftUI 会丢弃 onChange，最后一次更新就不会显示，写完的曲目会一直停在“处理中”
     var filteredFiles: [AudioMetadata] {
-        cachedFilteredFiles
+        guard !debouncedSearchText.isEmpty else { return currentFiles }
+        let input = SearchCache.Input(
+            query: debouncedSearchText.lowercased(),
+            columns: Set(columnConfiguration.orderedVisibleColumns()),
+            files: currentFiles
+        )
+        return searchCache.files(for: input) { file in
+            searchableValues(for: file, visibleColumns: input.columns, includePinyin: true)
+                .contains { $0.contains(input.query) }
+        }
     }
 
-    /// 执行过滤计算，更新缓存
-    private func updateFilteredFiles() {
-        let query = debouncedSearchText
-        let files = currentFiles
-
-        guard !query.isEmpty else {
-            cachedFilteredFiles = files
-            if !tableSelection.isEmpty {
-                tableSelection.formIntersection(Set(files.map(\.id)))
-            }
-            return
-        }
-        let visibleColumns = Set(columnConfiguration.orderedVisibleColumns())
-        let lowercasedSearch = query.lowercased()
-        let result = files.filter { file in
-            let searchableFields = searchableValues(
-                for: file,
-                visibleColumns: visibleColumns,
-                includePinyin: true
-            )
-            return searchableFields.contains { $0.contains(lowercasedSearch) }
-        }
-        cachedFilteredFiles = result
-        if !tableSelection.isEmpty {
-            tableSelection.formIntersection(Set(result.map(\.id)))
+    /// 被过滤掉或移出列表的曲目不再保持选中
+    private func deselectHiddenFiles() {
+        let visible = tableSelection.intersection(filteredFiles.map(\.id))
+        if visible != tableSelection {
+            tableSelection = visible
         }
     }
 
@@ -113,7 +103,6 @@ struct MetadataReviewView: View {
         pendingRevealFileURL = coordinator.scanRequest != nil || (!isDirectory && matches.isEmpty) ? url : nil
         searchText = ""
         debouncedSearchText = ""
-        updateFilteredFiles()
         tableSelection = Set(matches.map(\.id))
         pendingScrollTarget = matches.first?.id
     }
@@ -391,7 +380,6 @@ struct MetadataReviewView: View {
                     applySortOrder(sortOrder)
                 }
                 synchronizeFieldSelectionsWithFiles()
-                updateFilteredFiles()
                 syncSelectionWithCurrentTrack()
                 if let selectedFile = coordinator.selectedDirectory {
                     revealFile(selectedFile)
@@ -402,14 +390,14 @@ struct MetadataReviewView: View {
                     try await Task.sleep(nanoseconds: 200_000_000)
                     if !Task.isCancelled {
                         debouncedSearchText = searchText
-                        updateFilteredFiles()
+                        deselectHiddenFiles()
                     }
                 } catch {
                     // Canceled
                 }
             }
             .onChange(of: currentFiles) { _ in
-                updateFilteredFiles()
+                deselectHiddenFiles()
                 if let pendingRevealFileURL, coordinator.scanRequest == nil {
                     revealFile(pendingRevealFileURL)
                 }
@@ -489,8 +477,8 @@ struct MetadataReviewView: View {
             .onChange(of: columnConfiguration) { newConfig in
                 coordinator.settings.tableColumnConfiguration = newConfig
                 coordinator.settings.save()
-                // 搜索过滤依赖可见列集合，列显隐变化后需重算缓存
-                updateFilteredFiles()
+                // 搜索只匹配可见列，列显隐变化后结果可能变少
+                deselectHiddenFiles()
             }
     }
 
@@ -548,6 +536,24 @@ struct MetadataReviewView: View {
     }
 }
 
+
+/// 记住上次搜索的条件和结果，条件没变就不重新过滤
+private final class SearchCache {
+    struct Input: Equatable {
+        let query: String
+        let columns: Set<MetadataColumn>
+        let files: [AudioMetadata]
+    }
+
+    private var last: (input: Input, result: [AudioMetadata])?
+
+    func files(for input: Input, matching isMatch: (AudioMetadata) -> Bool) -> [AudioMetadata] {
+        if let last, last.input == input { return last.result }
+        let result = input.files.filter(isMatch)
+        last = (input, result)
+        return result
+    }
+}
 
 private struct PlaybackBarHeightPreferenceKey: PreferenceKey {
     static var defaultValue: CGFloat = 0

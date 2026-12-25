@@ -26,7 +26,7 @@ final class InlineEditSession {
 }
 
 struct MetadataTableView: NSViewControllerRepresentable {
-    @Binding var files: [AudioMetadata]
+    let files: [AudioMetadata]
     @Binding var selection: Set<AudioMetadata.ID>
     @Binding var sortOrder: [KeyPathComparator<AudioMetadata>]
     @Binding var columnConfiguration: TableColumnConfiguration

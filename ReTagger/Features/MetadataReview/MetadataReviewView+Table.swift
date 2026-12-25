@@ -162,14 +162,8 @@ extension MetadataReviewView {
     }
 
     var fileTable: some View {
-        // 直接读取缓存的过滤结果，避免计算属性被重复求值
-        let displayFilesBinding = Binding<[AudioMetadata]>(
-            get: { cachedFilteredFiles },
-            set: { _ in } // 只读，展示用途
-        )
-        
-        return MetadataTableView(
-            files: displayFilesBinding,
+        MetadataTableView(
+            files: filteredFiles,
             selection: $tableSelection,
             sortOrder: $sortOrder,
             columnConfiguration: $columnConfiguration,
