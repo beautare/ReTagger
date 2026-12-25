@@ -13,7 +13,6 @@ enum Constants {
     enum API {
         // 元数据处理端点
         static let metadataProcess = "/api/v1/metadata/process"
-        static let metadataBatch = "/api/v1/metadata/process/batch"
         static let metadataHistory = "/api/v1/metadata/history"
         static let metadataHealth = "/api/v1/metadata/health"
         static let metadataStats = "/api/v1/metadata/stats"
@@ -59,9 +58,8 @@ enum Constants {
     // MARK: - Batch Processing
 
     enum Batch {
-        static let minSize = 1
-        static let maxSize = 100
-        static let defaultSize = 20
+        /// AI 打标签每次请求的曲目数，后端默认每次最多接受 50 首
+        static let size = 20
     }
 
     // MARK: - Confidence

@@ -322,7 +322,9 @@ extension MetadataReviewView {
                 } catch {
                     await MainActor.run {
                         pendingConfirmations.remove(metadata.id)
-                        markMetadataAsFailed(metadataID: metadata.id, error: error)
+                        // 和单首确认一样退回待确认，建议和勾选都还在，处理好文件后可以直接再确认
+                        updateProcessingState(metadataID: metadata.id, to: .awaitingConfirmation)
+                        Logger.ai.error("应用 AI 修正失败: \(error.localizedDescription, privacy: .public)")
                         failures.append((metadata, error))
                         applyProgress = Double(index + 1) / totalCount
                     }
@@ -411,32 +413,28 @@ extension MetadataReviewView {
         }
     }
 
-    @MainActor
-    func markMetadataAsFailed(metadataID: AudioMetadata.ID, error: Error) {
-        let message = error.localizedDescription
-
-        if let index = currentFiles.firstIndex(where: { $0.id == metadataID }) {
-            currentFiles[index].processingState = .failed
-            currentFiles[index].error = message
-        }
-        if let index = coordinator.audioFiles.firstIndex(where: { $0.id == metadataID }) {
-            coordinator.audioFiles[index].processingState = .failed
-            coordinator.audioFiles[index].error = message
-        }
-        fieldSelections.removeValue(forKey: metadataID)
-
-        Logger.ai.error("应用 AI 修正失败: \(message, privacy: .public)")
-    }
-
     // MARK: - AI 处理与字段选择
 
-    func processWithAI(selection: Set<AudioMetadata.ID>) {
-        guard !isProcessing else { return }
-        let targetFiles = currentFiles.filter { selection.contains($0.id) }
-        guard !targetFiles.isEmpty else { return }
+    /// 实际要送去 AI 的曲目。混合选择时跳过待确认的，避免为已有建议的曲目重复扣点；
+    /// 选中的全是待确认曲目，则是要为它们重新生成建议
+    func aiTargets(in files: [AudioMetadata]) -> [AudioMetadata] {
+        let candidates = files.filter { $0.processingState != .processing }
+        let unreviewed = candidates.filter { $0.processingState != .awaitingConfirmation }
+        return unreviewed.isEmpty ? candidates : unreviewed
+    }
 
-        // 点数前置检查：与右键选择路径保持一致的失败反馈
-        let requiredCredits = targetFiles.count
+    /// AI 打标签的唯一入口，工具栏、右键菜单和详情面板共用
+    func processWithAI(selection: Set<AudioMetadata.ID>) {
+        // 右键菜单在处理期间仍可点，重复触发直接忽略
+        guard !isProcessing else {
+            Logger.ai.warning("已有 AI 打标签任务进行中，忽略重复触发")
+            return
+        }
+        let targets = aiTargets(in: resolveSelection(selection))
+        guard !targets.isEmpty else { return }
+
+        // 点数前置检查
+        let requiredCredits = targets.count
         let (isQuotaAvailable, currentBalance) = checkQuotaAvailability(requiredCount: requiredCredits)
         if !isQuotaAvailable, let balance = currentBalance {
             let userStatus = coordinator.authService.isAuthenticated
@@ -451,97 +449,98 @@ extension MetadataReviewView {
             return
         }
 
-        isProcessing = true
-        processingProgress = 0.0
-
-        // 记录原始状态，便于失败时恢复
-        let previousStates = Dictionary(uniqueKeysWithValues: targetFiles.map { ($0.id, $0.processingState) })
-
-        // 仅标记确认框中列出的曲目
-        for index in currentFiles.indices where selection.contains(currentFiles[index].id) {
-            currentFiles[index].processingState = .processing
-        }
-        coordinator.audioFiles = currentFiles
-
-        if selectedProvider != coordinator.settings.selectedAIProvider {
-            var newSettings = coordinator.settings
-            newSettings.selectedAIProvider = selectedProvider
-            coordinator.updateSettings(newSettings)
+        // 记录原始状态，没有得到结果的曲目按它恢复
+        let previousStates = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0.processingState) })
+        updateTracks { track in
+            if previousStates[track.id] != nil { track.processingState = .processing }
         }
 
-        Task {
-            // Ensure backup access
-            if await !coordinator.ensureBackupDirectoryAccess() {
-                await MainActor.run {
-                    isProcessing = false
-                    processingProgress = 0.0
-                    restoreProcessingStates(previousStates)
-                    isShowingBackupAccessDeniedAlert = true
-                }
-                return
+        // 提示留到最后一起弹：处理途中弹窗会挡住进度和停止按钮
+        var processedCount = 0
+        var retryFailure: String?
+        var batchError: Error?
+
+        coordinator.startAITagging(targets.map(\.id)) { batch, result in
+            switch result {
+            case .success(let tracks):
+                processedCount += tracks.count
+                retryFailure = applyAIResults(tracks, previousStates: previousStates) ?? retryFailure
+            case .failure(let error):
+                batchError = error
+                restoreProcessingStates(previousStates.filter { batch.contains($0.key) })
             }
+        } onFinish: {
+            restoreProcessingStates(previousStates)
+            applySortOrder(sortOrder)
+            // 滚动到第一首等待确认的曲目
+            if let firstProcessed = currentFiles.first(where: {
+                previousStates[$0.id] != nil && $0.processingState == .awaitingConfirmation
+            }) {
+                pendingScrollTarget = firstProcessed.id
+            }
+            Logger.ai.info("AI 打标签结束：\(processedCount, privacy: .public)/\(targets.count, privacy: .public) 条")
 
-            do {
-                let results = try await coordinator.processMetadataWithAI(for: targetFiles)
-
-                await MainActor.run {
-                    isProcessing = false
-                    processingProgress = 1.0
-                    applyAIResults(results, previousStates: previousStates)
-                    applySortOrder(sortOrder)
-                    
-                    // Auto-scroll to the first item awaiting confirmation
-                    if let firstProcessed = currentFiles.first(where: {
-                        selection.contains($0.id) && $0.processingState == .awaitingConfirmation
-                    }) {
-                        pendingScrollTarget = firstProcessed.id
-                    }
-
-                    Logger.ai.info("AI 打标签完成：\(targetFiles.count, privacy: .public) 条")
-                }
-
-            } catch {
-                await MainActor.run {
-                    isProcessing = false
-                    processingProgress = 0.0
-                    restoreProcessingStates(previousStates)
-
-                    let feedback = humanizedAIError(error)
-                    Logger.ai.error("\(feedback.logMessage, privacy: .public)")
-                    coordinator.setError(feedback.userMessage)
-                }
+            if let batchError {
+                let feedback = humanizedAIError(batchError)
+                Logger.ai.error("\(feedback.logMessage, privacy: .public)")
+                coordinator.setError(
+                    processedCount == 0
+                        ? feedback.userMessage
+                        : localizationManager.string(
+                            "error.ai.partial",
+                            arguments: processedCount, targets.count, feedback.userMessage
+                        )
+                )
+            } else if let retryFailure {
+                coordinator.setError(localizationManager.string("error.ai.processing_failed", arguments: retryFailure))
             }
         }
     }
 
-    /// 把 AI 结果并入列表并同步勾选，只更新本次处理的曲目。
-    /// 待确认的曲目重试失败时，保留原来的建议和勾选，只提示原因
+    /// 把一批 AI 结果并入列表并同步勾选。
+    /// 待确认的曲目重试失败时，保留原来的建议和勾选，返回失败原因
     @MainActor
-    func applyAIResults(
+    private func applyAIResults(
         _ results: [AudioMetadata],
         previousStates: [AudioMetadata.ID: AudioMetadata.ProcessingState]
-    ) {
-        var reprocessed: Set<AudioMetadata.ID> = []
-        for result in results {
-            guard let index = currentFiles.firstIndex(where: { $0.id == result.id }) else { continue }
-            if result.processingState == .failed, previousStates[result.id] == .awaitingConfirmation {
-                currentFiles[index].processingState = .awaitingConfirmation
-                coordinator.setError(
-                    localizationManager.string("error.ai.processing_failed", arguments: result.error ?? "")
-                )
-            } else {
-                currentFiles[index] = result
-                reprocessed.insert(result.id)
+    ) -> String? {
+        let failedRetries = results.filter {
+            $0.processingState == .failed && previousStates[$0.id] == .awaitingConfirmation
+        }
+        let retained = Set(failedRetries.map(\.id))
+        let updates = Dictionary(uniqueKeysWithValues: results.filter { !retained.contains($0.id) }.map { ($0.id, $0) })
+
+        updateTracks { track in
+            if let update = updates[track.id] {
+                track = update
+            } else if retained.contains(track.id) {
+                track.processingState = .awaitingConfirmation
             }
         }
-        coordinator.audioFiles = currentFiles
-        synchronizeFieldSelectionsWithFiles(reprocessed: reprocessed)
+        synchronizeFieldSelectionsWithFiles(reprocessed: Set(updates.keys))
+        return failedRetries.last.map { $0.error ?? "" }
+    }
+
+    /// 改完再整体赋值，大曲库里逐首赋值会反复刷新整个列表。两份列表顺序可能不同，所以各改各的
+    @MainActor
+    private func updateTracks(_ change: (inout AudioMetadata) -> Void) {
+        func updating(_ files: [AudioMetadata]) -> [AudioMetadata] {
+            files.map { file in
+                var file = file
+                change(&file)
+                return file
+            }
+        }
+        currentFiles = updating(currentFiles)
+        coordinator.audioFiles = updating(coordinator.audioFiles)
     }
 
     func applySortOrder(_ order: [KeyPathComparator<AudioMetadata>]) {
         guard !order.isEmpty else { return }
-        currentFiles.sort(using: order)
-        coordinator.audioFiles = currentFiles
+        // 以协调器的列表为准：处理途中切到别的页面再回来，旧界面手里的列表可能已经过期
+        let sorted = coordinator.audioFiles.sorted(using: order)
+        currentFiles = sorted
+        coordinator.audioFiles = sorted
 
         // 顺序播放模式下仅重排当前播放队列中的歌曲
         reorderActivePlaybackQueue()
@@ -628,7 +627,9 @@ extension MetadataReviewView {
         
         if let (code, message) = extractApiError(error) {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            if code == 429 {
+            if code == 402 {
+                return (localizationManager.string("error.ai.insufficient_credits"), "API 402 点数不足：\(trimmed)")
+            } else if code == 429 {
                 let isAuthenticated = coordinator.authService.isAuthenticated
                 if isAuthenticated {
                     return (
@@ -676,16 +677,12 @@ extension MetadataReviewView {
         )
     }
 
-    /// 恢复指定曲目的 processing 状态，用于失败或中断时撤回行内动画
-    func restoreProcessingStates(_ states: [AudioMetadata.ID: AudioMetadata.ProcessingState]) {
-        for index in currentFiles.indices {
-            if let original = states[currentFiles[index].id] {
-                currentFiles[index].processingState = original
-            }
-        }
-        for index in coordinator.audioFiles.indices {
-            if let original = states[coordinator.audioFiles[index].id] {
-                coordinator.audioFiles[index].processingState = original
+    /// 把还停在处理中的曲目恢复成原来的状态，已经得到结果的不动
+    @MainActor
+    private func restoreProcessingStates(_ states: [AudioMetadata.ID: AudioMetadata.ProcessingState]) {
+        updateTracks { track in
+            if track.processingState == .processing, let original = states[track.id] {
+                track.processingState = original
             }
         }
     }
@@ -778,6 +775,7 @@ extension MetadataReviewView {
         // 检测范围为 currentFiles 全列表加上磁盘上新发现的同名文件：
         //   - 待确认文件的有效目标文件名 = suggestedFileName ?? fileName
         //   - 其他状态文件的有效目标文件名 = fileName（当前实际文件名）
+        // 只有同一目录里的同名才会互相覆盖，不同专辑里的 01.flac 不算冲突。
         // 键做大小写 + Unicode 规范化归一，与 APFS 的同名判定保持一致
         var fileNameMap: [String: [AudioMetadata.ID]] = [:]
         var fileNameDisplay: [String: String] = [:]
@@ -788,7 +786,7 @@ extension MetadataReviewView {
             } else {
                 effectiveFileName = metadata.fileName
             }
-            let key = ConflictGroup.normalizedFileNameKey(effectiveFileName)
+            let key = ConflictGroup.normalizedPathKey(effectiveFileName, besides: metadata)
             fileNameMap[key, default: []].append(metadata.id)
             if fileNameDisplay[key] == nil {
                 fileNameDisplay[key] = effectiveFileName

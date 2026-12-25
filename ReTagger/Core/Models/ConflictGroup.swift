@@ -50,6 +50,13 @@ struct ConflictGroup: Identifiable {
     static func normalizedFileNameKey(_ name: String) -> String {
         name.decomposedStringWithCanonicalMapping.lowercased()
     }
+
+    /// 文件名落在 file 所在目录时的完整路径冲突键
+    static func normalizedPathKey(_ name: String, besides file: AudioMetadata) -> String {
+        normalizedFileNameKey(
+            file.filePath.standardizedFileURL.deletingLastPathComponent().appendingPathComponent(name).path
+        )
+    }
 }
 
 // MARK: - MatchKey 扩展

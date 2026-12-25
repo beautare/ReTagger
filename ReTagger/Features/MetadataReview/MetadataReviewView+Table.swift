@@ -190,7 +190,7 @@ extension MetadataReviewView {
                 case .play:
                     playSelection(selection: selection)
                 case .processAI:
-                    processSelectionWithAI(selection: selection)
+                    processWithAI(selection: selection)
                 case .applyCorrections:
                     applyCorrections(selection: selection)
                 case .discardCorrections:
@@ -428,7 +428,7 @@ extension MetadataReviewView {
             if canRunAI {
                 if awaitingConfirmationCount == 0 {
                     Button {
-                        processSelectionWithAI(selection: selection)
+                        processWithAI(selection: selection)
                     } label: {
                         Label(localizationManager.string("ai.tagging"), systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)
@@ -439,7 +439,7 @@ extension MetadataReviewView {
                     .disabled(isProcessing || isApplyingCorrections)
                 } else {
                     Button {
-                        processSelectionWithAI(selection: selection)
+                        processWithAI(selection: selection)
                     } label: {
                         Label(localizationManager.string("ai.tagging"), systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)
@@ -622,7 +622,7 @@ extension MetadataReviewView {
             case .pending, .failed:
                 // 未处理或失败状态：主要操作是 AI 打标签
                 Button {
-                    processSelectionWithAI(selection: selection)
+                    processWithAI(selection: selection)
                 } label: {
                     Label(localizationManager.string("ai.tagging"), systemImage: "wand.and.stars")
                         .frame(maxWidth: .infinity)
@@ -673,7 +673,7 @@ extension MetadataReviewView {
                         .controlSize(.regular)
                         
                         Button {
-                            processSelectionWithAI(selection: selection)
+                            processWithAI(selection: selection)
                         } label: {
                             Label(localizationManager.string("action.retry_ai"), systemImage: "arrow.clockwise")
                                 .frame(maxWidth: .infinity)
@@ -703,7 +703,7 @@ extension MetadataReviewView {
                     }
                     
                     Button {
-                        processSelectionWithAI(selection: selection)
+                        processWithAI(selection: selection)
                     } label: {
                         Label(localizationManager.string("action.reprocess_ai"), systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)

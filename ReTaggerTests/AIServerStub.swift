@@ -2,7 +2,8 @@
 //  AIServerStub.swift
 //  ReTaggerTests
 //
-//  只监听本机的 AI 服务替身：给请求里的每首歌返回同样的标题和流派建议，failing 里的文件返回失败
+//  只监听本机的 AI 服务替身：给请求里的每首歌返回同样的标题和流派建议，failing 里的文件返回失败，
+//  failingRequests 按请求次序（从 1 开始）整次返回指定的 HTTP 错误码
 //
 
 import Foundation
@@ -15,9 +16,15 @@ nonisolated final class AIServerStub: @unchecked Sendable {
 
     private let listener: NWListener
     private let failing: Set<String>
+    private let failingRequests: [Int: Int]
+    private let responseDelay: TimeInterval
+    /// 每次请求里的文件名。监听和测试都在主线程，不需要加锁
+    private(set) var requests: [[String]] = []
 
-    init(failing: Set<String> = []) throws {
+    init(failing: Set<String> = [], failingRequests: [Int: Int] = [:], responseDelay: TimeInterval = 0) throws {
         self.failing = failing
+        self.failingRequests = failingRequests
+        self.responseDelay = responseDelay
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -60,6 +67,11 @@ nonisolated final class AIServerStub: @unchecked Sendable {
                 if error == nil, !isComplete { answer(connection, received: received) }
                 return
             }
+            requests.append(paths.map { URL(fileURLWithPath: $0).lastPathComponent })
+            if let status = failingRequests[requests.count] {
+                respond(on: connection, status: status, body: Data(Self.failure.utf8))
+                return
+            }
             let results = paths.map { path in
                 isFailing(path)
                     ? ["filePath": path, "status": "FAILED", "errorMessage": Self.failure]
@@ -68,7 +80,13 @@ nonisolated final class AIServerStub: @unchecked Sendable {
             let failedCount = paths.filter(isFailing).count
             let stats = ["totalFiles": paths.count, "successCount": paths.count - failedCount, "failedCount": failedCount]
             let body = try! JSONSerialization.data(withJSONObject: ["results": results, "stats": stats, "fromCache": false])
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            respond(on: connection, status: 200, body: body)
+        }
+    }
+
+    private func respond(on connection: NWConnection, status: Int, body: Data) {
+        let head = "HTTP/1.1 \(status) Stub\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        DispatchQueue.main.asyncAfter(deadline: .now() + responseDelay) {
             connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
         }
     }

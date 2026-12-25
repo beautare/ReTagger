@@ -22,6 +22,7 @@ ReTagger 是一款面向音乐工作者的 macOS SwiftUI 应用，用于批量�
 - **沙盒权限管理**：所有目录扫描的统一入口为 `DirectorySelectionView.performScan`，在该方法内通过 `AppCoordinator.activateSecurityScope` 激活并持久化权限。权限会一直保持直到下一次目录选择或调用 `reset` 方法释放旧权限，确保播放、元数据操作等后续流程不丢失沙盒授权。
 - **凭据存储**：登录 token 与缓存用户资料统一保存在沙盒保护的 `UserDefaults` 中，不再使用系统 Keychain，从根源上杜绝 macOS 钥匙串访问与密码授权弹窗。应用运行于 App Sandbox 隔离环境中，数据受到系统沙盒保护；不同渠道（App Store、直发 DMG、本地 Debug）行为保持一致，无需声明 `keychain-access-groups`。
 - **安全落盘**：写标签与改名的唯一入口是 `AppCoordinator.commitToDisk`（备份 → 写标签 → 校验可播放 → 改名，失败从备份还原，成功登记撤回记录；系统本来就不能播放的格式如 DSD 不做可播放校验，同一曲目多次写入可逐步撤回），AI 确认与手动编辑都走这里，不得在视图中直接调用 `writeMetadata` 或 `renameFile`；批量写入在最外层包一次 `beginManagedFileOperation` / `endManagedFileOperation`，整批结束后只重扫一次。
+- **AI 打标签**：界面唯一入口是 `MetadataReviewView.processWithAI`，由 `AppCoordinator.startAITagging` 按 `Constants.Batch.size` 分批提交，每批返回立即合并；一批失败只影响这一批，连续两批失败就结束。停止只是不再提交后面的批次——后端对已提交的请求照常扣点，必须等它返回并保留结果，不得直接取消请求。混合选择时跳过待确认的曲目，避免重复扣点。
 - **曲目标识**：`AudioMetadata.id` 首次读取时由路径生成，应用自身改名后保持不变；判断文件是否已在列表中要按路径（`AudioMetadata.newEntries`），不能按 id。
 
 ## 发布渠道与自动更新

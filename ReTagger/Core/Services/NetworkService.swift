@@ -32,7 +32,6 @@ protocol NetworkServiceProtocol: AnyObject {
 
     func processMetadata(_ request: AIBatchRequest) async throws -> AIBatchResponse
     func processMetadata(_ request: MetadataProcessingRequest) async throws -> MetadataProcessingResponse
-    func processBatch(_ request: MetadataProcessingRequest, batchSize: Int) async throws -> MetadataProcessingResponse
     func healthCheck() async throws -> Bool
 }
 
@@ -349,30 +348,6 @@ class NetworkService: NetworkServiceProtocol {
             模型:\(model)
             """)
 
-        return response
-    }
-
-    // 批量处理（支持分批）
-    func processBatch(
-        _ request: MetadataProcessingRequest,
-        batchSize: Int = 20
-    ) async throws -> MetadataProcessingResponse {
-        Logger.network.info("开始批量元数据处理，文件数: \(request.files.count), 批大小: \(batchSize)")
-
-        let endpoint = "\(Constants.API.metadataBatch)?batchSize=\(batchSize)"
-        let response: MetadataProcessingResponse = try await performRequest(
-            endpoint: endpoint,
-            method: .POST,
-            body: request,
-            retryOnAuthFailure: true,
-            retryingAfterAuthFailure: false,
-            timeout: Constants.API.metadataProcessingTimeout
-        )
-        let processingTime = response.stats.processingTimeMs.map { "\($0)ms" } ?? "未知"
-        let provider = response.stats.aiProvider ?? "未知"
-        let model = response.stats.modelName ?? "未知"
-
-        Logger.network.info("批量处理完成 - 耗时:\(processingTime) 提供商:\(provider) 模型:\(model)")
         return response
     }
 

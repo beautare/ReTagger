@@ -290,34 +290,124 @@ struct MetadataReviewEditingTests {
         }
     }
 
-    /// 工具栏批量跑 AI：待确认的 a 失败时保留原来的建议和勾选，b 换成新建议，未处理的 c 照常标记失败
+    private func confirmBulkAI(_ table: ReviewTable) async throws {
+        try await wait { table.tableView.window?.attachedSheet != nil }
+        let sheet = try #require(table.tableView.window?.attachedSheet)
+        sheet.defaultButtonCell?.performClick(nil)
+    }
+
+    /// 工具栏批量重新生成建议：a 失败时保留原来的建议和勾选，b 换成新建议
     @Test func failedBulkAIKeepsSuggestionsAndSelection() async throws {
-        let server = try AIServerStub(failing: ["a.flac", "c.flac"])
+        let server = try AIServerStub(failing: ["a.flac"])
         let backendURL = try await server.start()
         defer { server.stop() }
 
-        try await withReviewTable(["a.flac", "b.flac", "c.flac"], checked: ["a.flac": [.title]], backendURL: backendURL, bulkAI: true, review: {
-            guard $0.fileName != "c.flac" else { return }
+        try await withReviewTable(["a.flac", "b.flac"], checked: ["a.flac": [.title]], backendURL: backendURL, bulkAI: true, review: {
             $0.correctedTitle = "AI \($0.fileName)"
             $0.correctedGenre = "AI Genre"
             $0.processingState = .awaitingConfirmation
         }) { coordinator, table in
             let controller = table.controller
-            try await wait { table.tableView.window?.attachedSheet != nil }
-            let sheet = try #require(table.tableView.window?.attachedSheet)
-            sheet.defaultButtonCell?.performClick(nil)
-            try await wait { controller.files[1].correctedTitle == AIServerStub.title }
+            try await confirmBulkAI(table)
+            try await wait { controller.files[1].correctedTitle == AIServerStub.title && coordinator.aiTaggingRun == nil }
 
             #expect(controller.files[0].processingState == .awaitingConfirmation)
             #expect(controller.files[0].correctedTitle == "AI a.flac")
             #expect(coordinator.errorMessage?.contains(AIServerStub.failure) == true)
-            #expect(controller.files[2].processingState == .failed)
 
             controller.onConfirmAction?(controller.files[0])
             try await wait { controller.files[0].processingState == .completed }
             let onDisk = try await onDisk(controller.files[0], coordinator)
             #expect(onDisk.originalTitle == "AI a.flac")
             #expect(onDisk.originalGenre == "Rock")
+        }
+    }
+
+    /// 工具栏和右键菜单一样：混有未处理的曲目时，已有建议的不再送去 AI，免得重复扣点
+    @Test func bulkAISkipsTracksAwaitingConfirmation() async throws {
+        let server = try AIServerStub(failing: ["c.flac"])
+        let backendURL = try await server.start()
+        defer { server.stop() }
+
+        try await withReviewTable(["a.flac", "b.flac", "c.flac"], backendURL: backendURL, bulkAI: true, review: {
+            guard $0.fileName == "a.flac" else { return }
+            $0.correctedTitle = "AI Title"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            try await confirmBulkAI(table)
+            try await wait { controller.files[1].processingState == .awaitingConfirmation }
+
+            #expect(server.requests == [["b.flac", "c.flac"]])
+            #expect(controller.files[0].correctedTitle == "AI Title")
+            #expect(controller.files[2].processingState == .failed)
+        }
+    }
+
+    /// 25 首分两批，第二批点数不足：第一批的建议保留，其余恢复成未处理，并说明完成了多少
+    @Test func laterBatchFailureKeepsEarlierResults() async throws {
+        let server = try AIServerStub(failingRequests: [2: 402])
+        let backendURL = try await server.start()
+        defer { server.stop() }
+
+        let files = (1...25).map { String(format: "%02d.flac", $0) }
+        try await withReviewTable(files, backendURL: backendURL, review: { _ in }) { coordinator, table in
+            let controller = table.controller
+            controller.onMenuAction?(.processAI, Set(controller.files.map(\.id)))
+            try await wait { coordinator.errorMessage != nil && !controller.files.contains { $0.processingState == .processing } }
+
+            #expect(server.requests == [Array(files.prefix(20)), Array(files.suffix(5))])
+            #expect(controller.files.map(\.processingState) == files.indices.map { $0 < 20 ? .awaitingConfirmation : .pending })
+            #expect(coordinator.errorMessage?.contains("20/25") == true)
+            #expect(coordinator.errorMessage?.contains(coordinator.localizationManager.string("error.ai.insufficient_credits")) == true)
+        }
+    }
+
+    /// 批量写入时文件不可写：建议和勾选都保留，文件恢复可写后能直接再确认，不用重新跑 AI
+    @Test func failedBatchWriteCanBeConfirmedAgain() async throws {
+        try await withReviewTable(["a.flac", "b.flac"], checked: ["a.flac": [.title]], review: {
+            $0.correctedTitle = "AI \($0.fileName)"
+            $0.correctedGenre = "AI Genre"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            let path = controller.files[0].filePath.path
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
+
+            controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
+            try await wait { coordinator.errorMessage != nil && controller.files[1].processingState == .completed }
+            try await wait { controller.files[0].processingState == .awaitingConfirmation }
+            #expect(controller.files[0].correctedTitle == "AI a.flac")
+            #expect(try await onDisk(controller.files[0], coordinator).originalTitle == "old title")
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+            controller.onConfirmAction?(controller.files[0])
+            try await wait { controller.files[0].processingState == .completed }
+            let onDisk = try await onDisk(controller.files[0], coordinator)
+            #expect(onDisk.originalTitle == "AI a.flac")
+            #expect(onDisk.originalGenre == "Rock")
+        }
+    }
+
+    /// 不同专辑目录里的同名文件可以一起确认；同一目录里会互相覆盖的仍然拦下
+    @Test(arguments: [false, true]) func onlySameDirectoryNamesConflict(sameDirectory: Bool) async throws {
+        let files = sameDirectory ? ["Album/01.flac", "Album/02.flac"] : ["Album A/01.flac", "Album B/01.flac"]
+        try await withReviewTable(files, review: {
+            $0.correctedTitle = "AI \($0.filePath.path)"
+            $0.suggestedFileName = "01.flac"
+            $0.processingState = .awaitingConfirmation
+        }) { coordinator, table in
+            let controller = table.controller
+            let windows = Set(NSApp.windows)
+            defer { NSApp.windows.filter { !windows.contains($0) }.forEach { $0.close() } }
+
+            controller.onMenuAction?(.applyCorrections, Set(controller.files.map(\.id)))
+            if sameDirectory {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                #expect(controller.files.allSatisfy { $0.processingState == .awaitingConfirmation })
+            } else {
+                try await wait { controller.files.allSatisfy { $0.processingState == .completed } }
+            }
         }
     }
 }

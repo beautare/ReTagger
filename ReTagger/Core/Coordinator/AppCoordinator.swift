@@ -38,6 +38,8 @@ class AppCoordinator: ObservableObject {
     @Published var audioFiles: [AudioMetadata] = []
     @Published var settings: AppSettings
     @Published var isLoading: Bool = false
+    /// 正在进行的 AI 打标签，没有时为 nil
+    @Published private(set) var aiTaggingRun: AITaggingRun?
     /// 启动时正在恢复上次工作区目录
     @Published private(set) var isRestoringWorkspace: Bool = false
     /// 恢复完成后短暂展示的成功徽章
@@ -586,6 +588,7 @@ class AppCoordinator: ObservableObject {
     // MARK: - State Management
 
     func reset() {
+        stopAITagging()
         workspaceGeneration += 1
         currentStep = .directorySelection
         selectedDirectory = nil
@@ -1170,51 +1173,48 @@ class AppCoordinator: ObservableObject {
 
     // MARK: - AI Metadata Processing
 
-    /// 使用AI处理元数据
-    func processMetadataWithAI(
-        for files: [AudioMetadata],
-        options: MetadataProcessingRequest.ProcessingOptions? = nil
-    ) async throws -> [AudioMetadata] {
-        guard !files.isEmpty else {
-            Logger.ai.warning("没有可处理的文件")
-            throw ReTaggerError.aiProcessingFailed("没有可处理的文件")
-        }
+    /// 分批提交 AI 打标签，每批返回后立即交给 onBatch，已完成的部分不受后面影响。
+    /// 一批失败只影响这一批；连续两批失败说明点数用完或服务不可用，不再继续
+    func startAITagging(
+        _ trackIDs: [AudioMetadata.ID],
+        onBatch: @escaping (_ batch: [AudioMetadata.ID], _ result: Result<[AudioMetadata], Error>) -> Void,
+        onFinish: @escaping () -> Void
+    ) {
+        aiTaggingRun = AITaggingRun(total: trackIDs.count)
+        Logger.ai.info("开始 AI 打标签，曲目数: \(trackIDs.count)")
 
-        self.isLoading = true
-        defer { self.isLoading = false }
+        Task {
+            var consecutiveFailures = 0
+            for start in stride(from: 0, to: trackIDs.count, by: Constants.Batch.size) {
+                guard aiTaggingRun?.isStopping == false, consecutiveFailures < 2 else { break }
 
-        Logger.ai.info("开始AI元数据处理，文件数: \(files.count)")
-
-        do {
-            // 使用提供的选项或默认选项
-            let processingOptions = options ?? buildProcessingOptions()
-
-            // 根据文件数量选择处理方式
-            let updatedMetadata: [AudioMetadata]
-            if files.count > self.settings.batchSize {
-                // 大批量使用批处理
-                updatedMetadata = try await aiMetadataService.processBatch(
-                    files,
-                    options: processingOptions,
-                    batchSize: self.settings.batchSize,
-                    fileNamingFormat: self.settings.fileNamingFormat
-                )
-            } else {
-                // 小批量直接处理
-                updatedMetadata = try await aiMetadataService.processMetadata(
-                    files,
-                    options: processingOptions,
-                    fileNamingFormat: self.settings.fileNamingFormat
-                )
+                let batch = Array(trackIDs[start..<min(start + Constants.Batch.size, trackIDs.count)])
+                // 按最新列表取曲目：中途移出列表的不再提交，免得白扣点数
+                let tracks = batch.compactMap { id in audioFiles.first { $0.id == id } }
+                if !tracks.isEmpty {
+                    do {
+                        let results = try await aiMetadataService.processMetadata(
+                            tracks,
+                            options: buildProcessingOptions(),
+                            fileNamingFormat: settings.fileNamingFormat
+                        )
+                        consecutiveFailures = 0
+                        onBatch(batch, .success(results))
+                    } catch {
+                        consecutiveFailures += 1
+                        onBatch(batch, .failure(error))
+                    }
+                }
+                aiTaggingRun?.completed += batch.count
             }
-
-            Logger.ai.info("AI元数据处理完成，返回: \(updatedMetadata.count) 个文件")
-            return updatedMetadata
-
-        } catch {
-            Logger.ai.error("AI元数据处理失败: \(error.localizedDescription)")
-            throw error
+            aiTaggingRun = nil
+            onFinish()
         }
+    }
+
+    /// 不再提交后面的批次。已提交的一批后端照常扣点，所以等它返回并保留结果
+    func stopAITagging() {
+        aiTaggingRun?.isStopping = true
     }
 
     /// 应用AI修正到文件

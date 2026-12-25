@@ -259,7 +259,7 @@ extension MetadataReviewView {
         !resolveSelection(selection).isEmpty
     }
     
-    /// 检查当前剩余点数是否足够处理指定数量的文件（选择路径与全量路径共用）
+    /// 检查当前剩余点数是否足够处理指定数量的文件
     /// - Parameter requiredCount: 需要处理的文件数量
     /// - Returns: 包含检查结果和当前余额的元组
     func checkQuotaAvailability(requiredCount: Int) -> (isAvailable: Bool, balance: Int?) {
@@ -273,95 +273,6 @@ extension MetadataReviewView {
         }
         
         return (balance >= requiredCount, balance)
-    }
-
-    func processSelectionWithAI(selection: Set<AudioMetadata.ID>) {
-        // 重入保护：右键菜单不受 isProcessing 禁用，避免两个并发任务共享进度状态
-        guard !isProcessing else {
-            Logger.ai.warning("已有 AI 打标签任务进行中，忽略重复触发")
-            return
-        }
-
-        // 混合选择时跳过待确认的条目，避免把不该处理的行送去 AI（并多扣点数）；
-        // 选中的全是待确认条目，则是要为它们重新生成建议
-        let candidates = resolveSelection(selection).filter { $0.processingState != .processing }
-        let unreviewedItems = candidates.filter { $0.processingState != .awaitingConfirmation }
-        let selectedItems = unreviewedItems.isEmpty ? candidates : unreviewedItems
-        guard !selectedItems.isEmpty else { return }
-        
-        // 点数前置检查
-        let requiredCredits = selectedItems.count
-        let (isQuotaAvailable, currentBalance) = checkQuotaAvailability(requiredCount: requiredCredits)
-        
-        if !isQuotaAvailable, let balance = currentBalance {
-            // 点数不足，显示错误提示
-            let userStatus = coordinator.authService.isAuthenticated
-                ? localizationManager.string("account.status.authenticated")
-                : localizationManager.string("account.status.guest")
-            coordinator.setError(
-                localizationManager.string(
-                    "error.insufficient_credits",
-                    arguments: requiredCredits, userStatus, balance
-                )
-            )
-            return
-        }
-
-        isProcessing = true
-        processingProgress = 0.0
-
-        // 记录原始状态，便于失败时恢复
-        let previousStates = Dictionary(uniqueKeysWithValues: selectedItems.map { ($0.id, $0.processingState) })
-        // 行级处理提示：将待处理的曲目标记为 processing，驱动表格内的掠过动画
-        for id in selectedItems.map(\.id) {
-            if let index = currentFiles.firstIndex(where: { $0.id == id }) {
-                currentFiles[index].processingState = .processing
-            }
-            if let index = coordinator.audioFiles.firstIndex(where: { $0.id == id }) {
-                coordinator.audioFiles[index].processingState = .processing
-            }
-        }
-
-        Task {
-            do {
-                let options = MetadataProcessingRequest.ProcessingOptions.default
-                let updatedItems: [AudioMetadata]
-
-                if selectedItems.count == 1 {
-                    updatedItems = try await coordinator.aiMetadataService.processMetadata(
-                        selectedItems,
-                        options: options,
-                        fileNamingFormat: coordinator.settings.fileNamingFormat
-                    )
-                } else {
-                    updatedItems = try await coordinator.aiMetadataService.processBatch(
-                        selectedItems,
-                        options: options,
-                        batchSize: Constants.Batch.defaultSize,
-                        fileNamingFormat: coordinator.settings.fileNamingFormat
-                    )
-                }
-
-                await MainActor.run {
-                    applyAIResults(updatedItems, previousStates: previousStates)
-
-                    isProcessing = false
-                    processingProgress = 1.0
-                    Logger.ai.info("AI 打标签完成：\(updatedItems.count, privacy: .public) 条")
-                }
-
-            } catch {
-                await MainActor.run {
-                    isProcessing = false
-                    processingProgress = 0.0
-                    restoreProcessingStates(previousStates)
-
-                    let feedback = humanizedAIError(error)
-                    Logger.ai.error("\(feedback.logMessage, privacy: .public)")
-                    coordinator.setError(feedback.userMessage)
-                }
-            }
-        }
     }
 
     func resolveSelection(_ selection: Set<AudioMetadata.ID>) -> [AudioMetadata] {

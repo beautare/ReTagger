@@ -13,14 +13,7 @@ import OSLog
 protocol AIMetadataServiceProtocol {
     func processMetadata(
         _ metadata: [AudioMetadata],
-        options: MetadataProcessingRequest.ProcessingOptions?,
-        fileNamingFormat: FileNamingFormat
-    ) async throws -> [AudioMetadata]
-
-    func processBatch(
-        _ metadata: [AudioMetadata],
-        options: MetadataProcessingRequest.ProcessingOptions?,
-        batchSize: Int,
+        options: MetadataProcessingRequest.ProcessingOptions,
         fileNamingFormat: FileNamingFormat
     ) async throws -> [AudioMetadata]
 
@@ -62,134 +55,25 @@ class AIMetadataService: AIMetadataServiceProtocol, ObservableObject {
 
     // MARK: - Process Metadata
 
-    /// 处理元数据：调用AI服务获取修正建议
+    /// 用一次请求获取修正建议，曲目数不能超过后端的单次上限，分批由 AppCoordinator 负责
     func processMetadata(
         _ metadata: [AudioMetadata],
-        options: MetadataProcessingRequest.ProcessingOptions? = nil,
+        options: MetadataProcessingRequest.ProcessingOptions,
         fileNamingFormat: FileNamingFormat
     ) async throws -> [AudioMetadata] {
+        let request = buildRequest(from: metadata, options: options)
+        logAIRequestPayload(request)
 
-        guard !metadata.isEmpty else {
-            Logger.ai.warning("元数据列表为空，跳过处理")
-            return metadata
-        }
-
-        isProcessing = true
-        progress = 0.0
-        currentOperation = "准备发送元数据到AI服务..."
-        defer {
-            isProcessing = false
-            progress = 1.0
-            currentOperation = ""
-        }
-
-        Logger.ai.info("开始AI元数据处理，文件数: \(metadata.count)")
-
-        // 1. 构建请求
-        let resolvedOptions = options ?? MetadataProcessingRequest.ProcessingOptions.default
-        currentOperation = "构建请求数据..."
-        let request = buildRequest(from: metadata, options: resolvedOptions)
-        progress = 0.1
-        logAIRequestPayload(request, context: "单文件")
-
-        // 2. 调用网络服务
-        currentOperation = "调用AI服务处理元数据..."
         let response: MetadataProcessingResponse
         do {
             response = try await networkService.processMetadata(request)
-            logAIResponsePayload(response, context: "单文件")
-            progress = 0.7
+            logAIResponsePayload(response)
         } catch {
             Logger.ai.error("AI处理失败: \(error.localizedDescription)")
             throw mapToAIProcessingError(error)
         }
 
-        // 3. 应用响应到元数据
-        currentOperation = "应用AI修正结果..."
-        let updatedMetadata = applyResponse(response, to: metadata, format: fileNamingFormat)
-        progress = 0.9
-        let processingTime = response.stats.processingTimeMs.map { "\($0)ms" } ?? "未知"
-        let provider = response.stats.aiProvider ?? "未知"
-        let model = response.stats.modelName ?? "未知"
-        Logger.ai.info("""
-            AI元数据处理完成 - \
-            成功: \(response.stats.successCount), \
-            失败: \(response.stats.failedCount), \
-            耗时: \(processingTime), \
-            缓存: \(response.fromCache), \
-            提供商: \(provider), \
-            模型: \(model)
-            """)
-
-        currentOperation = "完成"
-        progress = 1.0
-
-        return updatedMetadata
-    }
-
-    /// 批量处理：支持分批发送大量文件
-    func processBatch(
-        _ metadata: [AudioMetadata],
-        options: MetadataProcessingRequest.ProcessingOptions? = nil,
-        batchSize: Int = 20,
-        fileNamingFormat: FileNamingFormat
-    ) async throws -> [AudioMetadata] {
-
-        guard !metadata.isEmpty else {
-            Logger.ai.warning("元数据列表为空，跳过批量处理")
-            return metadata
-        }
-
-        isProcessing = true
-        progress = 0.0
-        currentOperation = "准备批量处理..."
-        defer {
-            isProcessing = false
-            progress = 1.0
-            currentOperation = ""
-        }
-
-        Logger.ai.info("开始批量AI元数据处理，文件数: \(metadata.count), 批大小: \(batchSize)")
-
-        // 1. 构建请求
-        let resolvedOptions = options ?? MetadataProcessingRequest.ProcessingOptions.default
-        currentOperation = "构建批量请求数据..."
-        let request = buildRequest(from: metadata, options: resolvedOptions)
-        progress = 0.1
-        logAIRequestPayload(request, context: "批量")
-
-        // 2. 调用批量处理服务
-        currentOperation = "调用AI批量处理服务..."
-        let response: MetadataProcessingResponse
-        do {
-            response = try await networkService.processBatch(request, batchSize: batchSize)
-            logAIResponsePayload(response, context: "批量")
-            progress = 0.7
-        } catch {
-            Logger.ai.error("批量AI处理失败: \(error.localizedDescription)")
-            throw mapToAIProcessingError(error)
-        }
-
-        // 3. 应用响应到元数据
-        currentOperation = "应用AI批量修正结果..."
-        let updatedMetadata = applyResponse(response, to: metadata, format: fileNamingFormat)
-        progress = 0.9
-        let processingTime = response.stats.processingTimeMs.map { "\($0)ms" } ?? "未知"
-        let provider = response.stats.aiProvider ?? "未知"
-        let model = response.stats.modelName ?? "未知"
-        Logger.ai.info("""
-            批量AI元数据处理完成 - \
-            成功: \(response.stats.successCount), \
-            失败: \(response.stats.failedCount), \
-            耗时: \(processingTime), \
-            提供商: \(provider), \
-            模型: \(model)
-            """)
-
-        currentOperation = "完成"
-        progress = 1.0
-
-        return updatedMetadata
+        return applyResponse(response, to: metadata, format: fileNamingFormat)
     }
 
     // MARK: - Apply Corrections
@@ -264,26 +148,20 @@ class AIMetadataService: AIMetadataServiceProtocol, ObservableObject {
 
     // MARK: - Logging
 
-    private func logAIRequestPayload(
-        _ request: MetadataProcessingRequest,
-        context: String
-    ) {
+    private func logAIRequestPayload(_ request: MetadataProcessingRequest) {
         guard let json = encodeForLog(request) else {
-            Logger.ai.error("AI打标签\(context)请求日志编码失败")
+            Logger.ai.error("AI打标签请求日志编码失败")
             return
         }
-        Logger.ai.debug("AI打标签\(context)发送: \(json, privacy: .public)")
+        Logger.ai.debug("AI打标签发送: \(json, privacy: .public)")
     }
 
-    private func logAIResponsePayload(
-        _ response: MetadataProcessingResponse,
-        context: String
-    ) {
+    private func logAIResponsePayload(_ response: MetadataProcessingResponse) {
         guard let json = encodeForLog(response) else {
-            Logger.ai.error("AI打标签\(context)响应日志编码失败")
+            Logger.ai.error("AI打标签响应日志编码失败")
             return
         }
-        Logger.ai.debug("AI打标签\(context)收到: \(json, privacy: .public)")
+        Logger.ai.debug("AI打标签收到: \(json, privacy: .public)")
     }
 
     private func encodeForLog<T: Encodable>(_ value: T) -> String? {

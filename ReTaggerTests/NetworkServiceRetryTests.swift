@@ -84,7 +84,7 @@ struct NetworkServiceRetryTests {
         let request = MetadataProcessingRequest(files: [], options: .default)
 
         await #expect(throws: ReTaggerError.self) {
-            _ = try await service.processBatch(request, batchSize: 20)
+            _ = try await service.processMetadata(request)
         }
         let recorded = RecordingURLProtocol.recordedRequests
         #expect(recorded.count == 1)

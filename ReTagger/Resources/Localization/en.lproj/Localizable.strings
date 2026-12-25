@@ -69,7 +69,7 @@
 "ai.processing_with_gemini" = "Processing metadata via Gemini";
 "ai.select_track_for_details" = "Select a track to view AI changes";
 "ai.write_all_pending" = "Write pending AI changes for selected tracks; all displayed tracks when nothing is selected";
-"ai.tag_all_tracks" = "Run AI tagging for selected tracks; all displayed tracks when nothing is selected";
+"ai.tag_all_tracks" = "Run AI tagging for selected tracks, or all displayed tracks when nothing is selected. Tracks awaiting confirmation are skipped; if all of them are awaiting confirmation, their suggestions are regenerated";
 "ai.processed_count" = "Processed %d/%d files";
 "ai.batch_progress" = "Batch %d/%d";
 "ai.success_count" = "Successfully processed %d files";
@@ -494,6 +494,8 @@
 "error.ai.client_error" = "AI tagging failed (Request error %d).\nDetails: %@";
 "error.ai.server_error" = "AI tagging failed (Server error %d).\nDetails: %@";
 "error.ai.unknown_code" = "AI tagging failed (Unknown status code %d).\nDetails: %@";
+"error.ai.insufficient_credits" = "AI tagging failed: not enough credits. Please sign in or top up and try again.";
+"error.ai.partial" = "%d of %d tracks were processed and their results kept. The rest were not processed.\n%@";
 "error.ai.processing_failed" = "AI tagging failed.\nDetails: %@";
 "error.ai.generic_exception" = "AI tagging exception occurred.\nError: %@";
 
@@ -508,6 +510,10 @@
 "conflict.badge.year" = "Year";
 "conflict.badge.none" = "None";
 
+"review.progress.ai_tagging" = "AI tagging: %d of %d tracks processed";
+"review.progress.ai_stopping" = "Stopping after the submitted batch returns. Its results will be kept";
+"review.progress.stop" = "Stop";
+"review.progress.stop_help" = "Stop submitting the remaining tracks. The submitted batch will finish and its results will be kept";
 "review.progress.writing_ai" = "Applying AI corrections... %d%%";
 "review.empty.select_directory" = "Please select a directory on the left";
 "review.empty.no_audio_files" = "No supported audio files found in this directory";

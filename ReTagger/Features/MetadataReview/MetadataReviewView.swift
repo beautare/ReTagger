@@ -20,9 +20,6 @@ struct MetadataReviewView: View {
         formatter.unitsStyle = .short
         return formatter
     }()
-    @State var isProcessing = false
-    @State var processingProgress: Double = 0.0
-    @State var selectedProvider: AIProvider = .gemini
     @State var includeSubdirectories = true
     @State var currentDirectory: URL?
     @State var currentFiles: [AudioMetadata] = []
@@ -64,6 +61,11 @@ struct MetadataReviewView: View {
     /// 防抖后的搜索文本，用于触发实际过滤计算
     @State var debouncedSearchText: String = ""
     
+    /// 是否正在 AI 打标签
+    var isProcessing: Bool {
+        coordinator.aiTaggingRun != nil
+    }
+
     /// 过滤后的文件列表（读取缓存，不再每次重新计算）
     var filteredFiles: [AudioMetadata] {
         cachedFilteredFiles
@@ -253,10 +255,29 @@ struct MetadataReviewView: View {
         }
     }
 
+    private func aiTaggingProgress(_ run: AITaggingRun) -> some View {
+        HStack(spacing: DesignSystem.Spacing.md) {
+            ProgressBannerView(
+                message: localizationManager.string("review.progress.ai_tagging", arguments: run.completed, run.total),
+                progress: run.progress,
+                detail: run.isStopping ? localizationManager.string("review.progress.ai_stopping") : nil
+            )
+            Button(localizationManager.string("review.progress.stop")) {
+                coordinator.stopAITagging()
+            }
+            .disabled(!run.canStop)
+            .help(localizationManager.string("review.progress.stop_help"))
+        }
+        .padding(.horizontal, DesignSystem.Spacing.md)
+    }
+
     /// 进度条与文件列表主内容区域，从 body 中提取以减轻类型检查压力
     @ViewBuilder
     private var mainContentArea: some View {
         // 处理进度条
+        if let run = coordinator.aiTaggingRun, run.hasMultipleBatches {
+            aiTaggingProgress(run)
+        }
         if isApplyingCorrections {
             VStack(spacing: 8) {
                 ProgressView(value: applyProgress, total: Double(1.0))
@@ -471,9 +492,6 @@ struct MetadataReviewView: View {
                 coordinator.settings.save()
                 // 搜索过滤依赖可见列集合，列显隐变化后需重算缓存
                 updateFilteredFiles()
-            }
-            .onReceive(coordinator.aiMetadataService.$progress.removeDuplicates()) { newValue in
-                processingProgress = newValue
             }
     }
 

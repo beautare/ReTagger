@@ -69,7 +69,7 @@
 "ai.processing_with_gemini" = "正在使用 Gemini 处理元数据";
 "ai.select_track_for_details" = "选择曲目查看 AI 修正详情";
 "ai.write_all_pending" = "将已选歌曲中待确认的 AI 修正写入文件；未选择时处理当前显示的歌曲";
-"ai.tag_all_tracks" = "对已选歌曲执行 AI 自动打标签；未选择时处理当前显示的歌曲";
+"ai.tag_all_tracks" = "对已选歌曲执行 AI 自动打标签，未选择时处理当前显示的歌曲。待确认的歌曲会跳过；如果全是待确认的，则重新生成建议";
 "ai.processed_count" = "已处理 %d/%d 个文件";
 "ai.batch_progress" = "批次 %d/%d";
 "ai.success_count" = "成功处理了 %d 个文件";
@@ -495,6 +495,8 @@
 "error.ai.client_error" = "AI 打标签失败（请求错误 %d）。\n详情：%@";
 "error.ai.server_error" = "AI 打标签失败（服务端错误 %d）。\n详情：%@";
 "error.ai.unknown_code" = "AI 打标签失败（未知状态码 %d）。\n详情：%@";
+"error.ai.insufficient_credits" = "AI 打标签失败，点数不足。请登录或充值后再试。";
+"error.ai.partial" = "已处理 %d/%d 首，结果已保留；其余歌曲没有处理。\n%@";
 "error.ai.processing_failed" = "AI 打标签失败。\n详情：%@";
 "error.ai.generic_exception" = "AI 打标签发生异常。\n错误信息：%@";
 
@@ -509,6 +511,10 @@
 "conflict.badge.year" = "年份";
 "conflict.badge.none" = "无";
 
+"review.progress.ai_tagging" = "AI 打标签：已处理 %d/%d 首";
+"review.progress.ai_stopping" = "正在停止：已提交的这批返回并保留结果后结束";
+"review.progress.stop" = "停止";
+"review.progress.stop_help" = "不再提交后面的歌曲；已提交的这批会处理完并保留结果";
 "review.progress.writing_ai" = "正在写入 AI 修正... %d%%";
 "review.empty.select_directory" = "请在左侧选择目录";
 "review.empty.no_audio_files" = "该目录下没有支持的音频文件";

@@ -456,7 +456,6 @@ struct AppSettings: Codable {
     var backendURL: String = AppConfiguration.API.baseURL
     var selectedAIProvider: AIProvider = .gemini
     var apiKey: String = ""
-    var batchSize: Int = 20
     var autoApplyHighConfidence: Bool = false
     var highConfidenceThreshold: Double = 0.9
     var createBackups: Bool = true

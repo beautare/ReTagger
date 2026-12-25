@@ -143,21 +143,20 @@ extension MetadataReviewView {
 
         let actionFiles = tableSelection.isEmpty ? filteredFiles : selectedMetadatas
 
+        let aiFiles = aiTargets(in: actionFiles)
+
         Button {
-            let total = actionFiles.count
-            guard total > 0 else { return }
-            let selection = Set(actionFiles.map(\.id))
             pendingBulkAction = PendingBulkAction(
                 action: .aiProcess,
-                count: total,
-                selection: selection
+                count: aiFiles.count,
+                selection: Set(aiFiles.map(\.id))
             )
         } label: {
-            Label(localizationManager.string("ai.tagging_count", arguments: actionFiles.count), systemImage: "wand.and.stars")
+            Label(localizationManager.string("ai.tagging_count", arguments: aiFiles.count), systemImage: "wand.and.stars")
         }
         .buttonStyle(.borderedProminent)
         .tint(.purple)
-        .disabled(isInteractionDisabled || actionFiles.isEmpty)
+        .disabled(isInteractionDisabled || aiFiles.isEmpty)
         .help(localizationManager.string("ai.tag_all_tracks"))
 
         let confirmableFiles = actionFiles.filter { metadata in
