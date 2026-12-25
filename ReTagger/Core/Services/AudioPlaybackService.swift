@@ -59,6 +59,10 @@ protocol AudioPlaybackServicing: AnyObject {
     func remove(where predicate: (AudioMetadata) -> Bool)
     func append(_ tracks: [AudioMetadata])
     func clear()
+    /// 放开当前曲目的文件以便改写，队列保持不变
+    func suspendCurrentTrack() -> PlaybackSuspension
+    /// 文件改写完成后更新队列中的这首曲目，并从原位置恢复
+    func resume(_ suspension: PlaybackSuspension, with track: AudioMetadata)
     func reorderQueue(_ newQueue: [AudioMetadata])
     func updateTimelineVisibility(_ visibility: TimelineVisibility)
 
@@ -403,6 +407,35 @@ final class AudioPlaybackService: NSObject, AudioPlaybackServicing {
             timeline.currentTime = 0
             timeline.duration = 0
             timeline.isPlaying = false
+        }
+    }
+
+    func suspendCurrentTrack() -> PlaybackSuspension {
+        let suspension = PlaybackSuspension(
+            time: currentPlaybackTime() ?? timeline.currentTime,
+            wasPlaying: isNodePlaying
+        )
+        playerNode.stop()
+        currentScheduleToken = UUID() // stop() 会触发播放结束回调，换掉 token 使其失效
+        clearCurrentItem()
+        isNodePlaying = false
+        updateTimeline { timeline in
+            timeline.isPlaying = false
+        }
+        return suspension
+    }
+
+    func resume(_ suspension: PlaybackSuspension, with track: AudioMetadata) {
+        queueManager.update(track)
+        // 改写期间用户可能已经切歌或清空队列，这时只更新曲目信息
+        guard currentFile == nil, queueManager.currentTrack()?.id == track.id else {
+            updateQueueSnapshot()
+            return
+        }
+        preparePlayer(for: track, autoPlay: false)
+        seek(to: suspension.time)
+        if suspension.wasPlaying {
+            play()
         }
     }
 

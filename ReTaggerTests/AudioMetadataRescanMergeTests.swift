@@ -47,6 +47,23 @@ struct AudioMetadataRescanMergeTests {
 
         #expect(merged.count == 1)
         #expect(merged[0].processingState == .completed)
+        #expect(merged[0].id == renamed.id)
+    }
+
+    @Test func newFileAtOldPathGetsItsOwnID() {
+        // 曲目改名后沿用旧路径的 ID，旧路径上又出现新文件时两者不能共用一个 ID
+        var renamed = track("/Music/01.flac")
+        renamed.filePath = URL(fileURLWithPath: "/Music/Song A.flac")
+        renamed.fileName = "Song A.flac"
+        let scanned = [track("/Music/01.flac"), track("/Music/Song A.flac")]
+
+        let merged = AudioMetadata.mergeRescanned(scanned, preservingReviewStateFrom: [renamed])
+        #expect(merged[1].id == renamed.id)
+        #expect(merged[0].id != renamed.id)
+
+        let added = AudioMetadata.newEntries(in: scanned, comparedTo: [renamed])
+        #expect(added.map(\.fileName) == ["01.flac"])
+        #expect(added[0].id != renamed.id)
     }
 
     @Test func freshTagsFromDiskWinOverPreviousOriginals() {

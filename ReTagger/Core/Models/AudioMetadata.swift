@@ -9,7 +9,9 @@ import Foundation
 import CryptoKit
 
 struct AudioMetadata: Identifiable, Codable, Equatable {
-    let id: UUID
+    /// 首次读取时由文件路径生成；应用自己改名后保持不变，
+    /// 撤回记录、选中项和播放队列都靠它认出同一首曲目
+    private(set) var id: UUID
     var filePath: URL
     var fileName: String
     var fileSizeBytes: Int64?
@@ -404,7 +406,7 @@ struct AudioMetadata: Identifiable, Codable, Equatable {
     /// 目录重扫后，把上一轮的审阅状态（处理状态、AI 建议等）带到新读取的条目上，标签与路径以磁盘为准。
     /// 只按文件路径匹配：同名文件分散在不同专辑目录里极为常见（如 01.flac），按文件名兜底会让
     /// 新出现的文件继承另一首曲目的 AI 修正，进而在批量确认时被写入错误的标签。
-    /// 应用自身改名后内存条目已更新为新路径，按路径同样能对上
+    /// 应用自身改名后内存条目已更新为新路径，按路径同样能对上，并沿用原来的 ID
     static func mergeRescanned(
         _ rescanned: [AudioMetadata],
         preservingReviewStateFrom previous: [AudioMetadata]
@@ -413,12 +415,14 @@ struct AudioMetadata: Identifiable, Codable, Equatable {
             previous.map { ($0.filePath.standardizedFileURL.path, $0) },
             uniquingKeysWith: { first, _ in first }
         )
+        let retainedIDs = Set(rescanned.compactMap { previousByPath[$0.filePath.standardizedFileURL.path]?.id })
 
         return rescanned.map { fresh in
             guard let old = previousByPath[fresh.filePath.standardizedFileURL.path] else {
-                return fresh
+                return fresh.reassigningID(ifUsedIn: retainedIDs)
             }
             var merged = fresh
+            merged.id = old.id
             merged.processingState = old.processingState
             merged.correctedTitle = old.correctedTitle
             merged.correctedArtist = old.correctedArtist
@@ -434,7 +438,26 @@ struct AudioMetadata: Identifiable, Codable, Equatable {
         }
     }
 
+    /// 从扫描或拖入的结果中挑出列表里还没有的文件。按路径判断：改过名的条目沿用旧 ID，不能用 ID 判重
+    static func newEntries(in scanned: [AudioMetadata], comparedTo existing: [AudioMetadata]) -> [AudioMetadata] {
+        let existingPaths = Set(existing.map { $0.filePath.standardizedFileURL.path })
+        let existingIDs = Set(existing.map(\.id))
+        return scanned
+            .filter { !existingPaths.contains($0.filePath.standardizedFileURL.path) }
+            .map { $0.reassigningID(ifUsedIn: existingIDs) }
+    }
+
+    /// 曲目改名后，旧路径上再出现的新文件会算出同一个 ID，需要换一个
+    private func reassigningID(ifUsedIn usedIDs: Set<UUID>) -> AudioMetadata {
+        guard usedIDs.contains(id) else { return self }
+        var copy = self
+        copy.id = UUID()
+        return copy
+    }
+
     // MARK: - Value Normalization
+
+    /// 大小写不同也算有效修正：把 the beatles 统一成 The Beatles 正是规范化的目的
 
     static func hasMeaningfulChange(original: String?, corrected: String?) -> Bool {
         guard let normalizedCorrected = normalizedComparable(corrected) else {
@@ -444,11 +467,11 @@ struct AudioMetadata: Identifiable, Codable, Equatable {
         return normalizedOriginal != normalizedCorrected
     }
 
-    static func normalizedComparable(_ value: String?) -> String? {
+    private static func normalizedComparable(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else {
             return nil
         }
-        return trimmed.lowercased()
+        return trimmed
     }
 }

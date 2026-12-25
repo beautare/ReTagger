@@ -118,6 +118,78 @@ enum MetadataField: String, CaseIterable, Identifiable {
     static func relevantFields(for metadata: AudioMetadata) -> [MetadataField] {
         allCases.filter { $0.isRelevant(for: metadata) }
     }
+
+    /// 曲目更新后应保留的勾选：仍在的建议保持用户的选择，包括全部取消勾选；没有待确认的建议时返回 nil
+    static func selection(
+        _ current: Set<MetadataField>?,
+        afterUpdating metadata: AudioMetadata
+    ) -> Set<MetadataField>? {
+        switch metadata.processingState {
+        case .processing:
+            return current // 写完后仍要按原来的勾选处理剩余建议
+        case .awaitingConfirmation:
+            let available = Set(relevantFields(for: metadata))
+            return available.isEmpty ? nil : (current ?? available).intersection(available)
+        default:
+            return nil
+        }
+    }
+
+    /// 可在表格中直接编辑的列对应的字段，其余列返回 nil
+    init?(editableColumn column: MetadataColumn) {
+        switch column {
+        case .title: self = .title
+        case .artist: self = .artist
+        case .album: self = .album
+        case .genre: self = .genre
+        case .year: self = .year
+        default: return nil
+        }
+    }
+
+    fileprivate func setOriginalValue(_ value: String?, on metadata: inout AudioMetadata) {
+        switch self {
+        case .title: metadata.originalTitle = value
+        case .artist: metadata.originalArtist = value
+        case .album: metadata.originalAlbum = value
+        case .genre: metadata.originalGenre = value
+        case .year: metadata.originalYear = value
+        case .fileName: break // 文件名只能通过改名落盘，不属于标签
+        }
+    }
+}
+
+// MARK: - 落盘前的状态推导
+
+extension AudioMetadata {
+    /// 确认所选字段后的状态：所选建议成为正式标签，未选中的建议全部丢弃
+    func confirming(_ fields: Set<MetadataField>) -> AudioMetadata {
+        var confirmed = self
+        for field in MetadataField.allCases {
+            if fields.contains(field) {
+                field.applySelection(to: &confirmed)
+            } else {
+                field.discardSuggestion(on: &confirmed)
+            }
+        }
+        confirmed.processingState = .completed
+        confirmed.error = nil
+        return confirmed
+    }
+
+    /// 用户手动改写某个字段后的状态：以用户输入为准，丢弃该字段的 AI 建议，其余建议继续等待确认
+    func editing(_ field: MetadataField, to value: String?) -> AudioMetadata {
+        var edited = self
+        field.setOriginalValue(value, on: &edited)
+        field.discardSuggestion(on: &edited)
+        if field == .title || field == .artist {
+            // 建议文件名由旧的标题和艺术家拼成，已经与用户输入不符
+            MetadataField.fileName.discardSuggestion(on: &edited)
+        }
+        edited.processingState = edited.hasEffectiveCorrections ? .awaitingConfirmation : .completed
+        edited.error = nil
+        return edited
+    }
 }
 
 // MARK: - Status Badge

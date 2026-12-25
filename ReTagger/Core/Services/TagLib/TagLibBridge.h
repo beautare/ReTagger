@@ -35,7 +35,7 @@ extern "C" {
 TagLibBridgeMetadataResult * _Nullable TagLibBridgeReadMetadata(NSString *path,
                                                                  NSError * _Nullable * _Nullable error);
 
-/// 使用 TagLib 写入音频文件的元数据
+/// 使用 TagLib 写入音频文件的元数据。传入的是各字段的目标值，与文件现有值相同的字段不会被改动
 BOOL TagLibBridgeWriteMetadata(NSString *path,
                                NSString * _Nullable title,
                                NSString * _Nullable artist,

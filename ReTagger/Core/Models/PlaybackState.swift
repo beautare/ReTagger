@@ -101,6 +101,12 @@ struct PlaybackState {
     }
 }
 
+/// 改写正在播放的文件前记下的播放位置，写完后据此恢复
+struct PlaybackSuspension {
+    let time: TimeInterval
+    let wasPlaying: Bool
+}
+
 struct PlaybackTimeline: Equatable {
     var currentTime: TimeInterval
     var duration: TimeInterval

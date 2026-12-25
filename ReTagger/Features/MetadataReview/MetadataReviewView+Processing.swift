@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import AVFoundation
 import OSLog
 
 extension MetadataReviewView {
@@ -53,8 +52,31 @@ extension MetadataReviewView {
         }
     }
 
+    /// 先提交表格里正在输入的内容并等它写完，再确认所选曲目；否则确认会锁定曲目，刚输入的内容随之丢失。
+    /// 输入没能写入，或写完后所选曲目已没有待确认的建议时，不再继续
+    @MainActor
+    func confirmAfterInlineEdit(selection: Set<AudioMetadata.ID>, _ confirm: @escaping @MainActor () -> Void) {
+        guard let write = inlineEditSession.finishEditing() else {
+            confirm()
+            return
+        }
+        Task {
+            guard await write.value, canApplyCorrections(selection: selection) else { return }
+            confirm()
+        }
+    }
+
     @MainActor
     func confirmTrack(_ metadata: AudioMetadata) {
+        confirmAfterInlineEdit(selection: [metadata.id]) {
+            // 等待期间曲目可能已更新，按最新状态确认
+            guard let current = currentFiles.first(where: { $0.id == metadata.id }) else { return }
+            startConfirming(current)
+        }
+    }
+
+    @MainActor
+    private func startConfirming(_ metadata: AudioMetadata) {
         guard metadata.processingState == .awaitingConfirmation else {
             coordinator.setError(
                 localizationManager.string("error.confirmation.not_needed")
@@ -94,8 +116,6 @@ extension MetadataReviewView {
             return
         }
 
-        updateDefaultFieldSelection(to: selectedFields)
-
         pendingConfirmations.insert(metadata.id)
         updateProcessingState(metadataID: metadata.id, to: .processing)
 
@@ -111,7 +131,7 @@ extension MetadataReviewView {
             }
 
             do {
-                let (updatedMetadata, affectedDirectories) = try await applyMetadataToDisk(
+                let updatedMetadata = try await applyMetadataToDisk(
                     metadata,
                     applying: selectedFields
                 )
@@ -119,9 +139,6 @@ extension MetadataReviewView {
                     pendingConfirmations.remove(metadata.id)
                     commitUpdatedMetadata(updatedMetadata)
                     tableSelection = [updatedMetadata.id]
-                    for directory in affectedDirectories {
-                        coordinator.invalidateCache(for: directory)
-                    }
                 }
             } catch {
                 await MainActor.run {
@@ -150,24 +167,23 @@ extension MetadataReviewView {
             return
         }
 
+        // 连续点击只撤回一步；整批确认按开始时的快照写入，其间撤回待确认的曲目会被它覆盖
+        guard canUndo(metadata),
+              !(isApplyingCorrections && metadata.processingState == .awaitingConfirmation) else { return }
+
         pendingUndoRequests.insert(metadata.id)
 
         Task {
             do {
-                let (restoredMetadata, affectedDirectories) = try await coordinator.undoAppliedMetadata(for: metadata.id)
+                let restoredMetadata = try await coordinator.undoAppliedMetadata(for: metadata.id)
                 await MainActor.run {
                     pendingUndoRequests.remove(metadata.id)
-                    if let index = currentFiles.firstIndex(where: { $0.id == restoredMetadata.id }) {
-                        currentFiles[index] = restoredMetadata
-                    }
-                    if let index = coordinator.audioFiles.firstIndex(where: { $0.id == restoredMetadata.id }) {
-                        coordinator.audioFiles[index] = restoredMetadata
-                    }
-                    synchronizeFieldSelectionsWithFiles()
+                    // 撤回后重新出现的建议默认勾选，其余建议保持用户的选择
+                    let reappearedFields = Set(MetadataField.relevantFields(for: restoredMetadata))
+                        .subtracting(MetadataField.relevantFields(for: metadata))
+                    fieldSelections[metadata.id]?.formUnion(reappearedFields)
+                    commitUpdatedMetadata(restoredMetadata)
                     tableSelection = [restoredMetadata.id]
-                    for directory in affectedDirectories {
-                        coordinator.invalidateCache(for: directory)
-                    }
                 }
             } catch {
                 await MainActor.run {
@@ -211,6 +227,12 @@ extension MetadataReviewView {
     }
 
     func applyCorrections(selection: Set<AudioMetadata.ID>) {
+        confirmAfterInlineEdit(selection: selection) {
+            startApplyingCorrections(selection: selection)
+        }
+    }
+
+    private func startApplyingCorrections(selection: Set<AudioMetadata.ID>) {
         let targets = confirmableTargets(for: selection)
 
         guard !targets.isEmpty else {
@@ -259,6 +281,10 @@ extension MetadataReviewView {
                 return
             }
 
+            // 整批算作一次托管操作，全部写完才重扫一次工作区，而不是每写一首就重扫
+            coordinator.beginManagedFileOperation()
+            defer { coordinator.endManagedFileOperation() }
+
             var successes: Int = 0
             var failures: [(AudioMetadata, Error)] = []
             let totalCount = Double(writeTargets.count)
@@ -277,13 +303,12 @@ extension MetadataReviewView {
                 }
 
                 await MainActor.run {
-                    updateDefaultFieldSelection(to: selectedFields)
                     pendingConfirmations.insert(metadata.id)
                     updateProcessingState(metadataID: metadata.id, to: .processing)
                 }
 
                 do {
-                    let (updatedMetadata, affectedDirectories) = try await applyMetadataToDisk(
+                    let updatedMetadata = try await applyMetadataToDisk(
                         metadata,
                         applying: selectedFields
                     )
@@ -292,9 +317,6 @@ extension MetadataReviewView {
                         successes += 1
                         pendingConfirmations.remove(metadata.id)
                         commitUpdatedMetadata(updatedMetadata)
-                        for directory in affectedDirectories {
-                            coordinator.invalidateCache(for: directory)
-                        }
                         applyProgress = Double(index + 1) / totalCount
                     }
                 } catch {
@@ -337,12 +359,11 @@ extension MetadataReviewView {
         return !selections.isEmpty
     }
 
+    /// 手动编辑后可能还有 AI 建议等待确认，所以只看有没有带备份的写入记录，不要求曲目已完成
     func canUndo(_ metadata: AudioMetadata) -> Bool {
-        guard metadata.processingState == .completed else { return false }
-        guard let record = coordinator.undoRecords[metadata.id] else { return false }
-        // Only allow undo if a backup exists
-        guard record.backupURL != nil else { return false }
-        
+        guard metadata.processingState != .processing,
+              coordinator.undoRecords[metadata.id]?.last?.backupURL != nil else { return false }
+
         return !pendingUndoRequests.contains(metadata.id) &&
             !pendingConfirmations.contains(metadata.id)
     }
@@ -351,127 +372,15 @@ extension MetadataReviewView {
     func applyMetadataToDisk(
         _ metadata: AudioMetadata,
         applying fields: Set<MetadataField>
-    ) async throws -> (AudioMetadata, Set<URL>) {
+    ) async throws -> AudioMetadata {
         guard !fields.isEmpty else {
             throw ReTaggerError.fileSystemError("未选择写入字段")
         }
-
-        let originalState = metadata
-        var updated = metadata
-        var currentURL = metadata.filePath
-        let parentDir = currentURL.deletingLastPathComponent()
-        var affectedDirectories: Set<URL> = [parentDir]
-
-        // 抑制目录监听在写入过程中把瞬时磁盘状态误判为外部删除，
-        // 写入结束后（无论成功或失败）对受影响目录补做一次外部变更重扫描
-        coordinator.beginManagedFileOperation()
-        defer { coordinator.endManagedFileOperation(affecting: affectedDirectories) }
-
-        if !coordinator.activateSecurityScope(for: parentDir) {
-            let message = localizationManager.string("permission.request_directory", arguments: parentDir.lastPathComponent)
-            if let granted = await coordinator.fileSystemService.requestAccess(to: parentDir, message: message) {
-                coordinator.registerOpenedDirectory(granted)
-                _ = coordinator.activateSecurityScope(for: granted)
-            } else {
-                throw ReTaggerError.fileSystemError(localizationManager.string("error.directory_access_missing", arguments: parentDir.lastPathComponent))
-            }
-        }
-
-        playbackController.releaseIfTrackActive(metadata)
-
-        let allRelevant = Set(MetadataField.relevantFields(for: metadata))
-        let skippedFields = allRelevant.subtracting(fields)
-
-        var metadataForWrite = updated
-        for field in skippedFields {
-            field.discardSuggestion(on: &metadataForWrite)
-        }
-
-        var backupURL: URL?
-        if coordinator.settings.createBackups {
-            let backupLocation: URL?
-            if let active = coordinator.activeBackupDirectory {
-                backupLocation = active
-            } else if let customPath = coordinator.settings.backupLocation {
-                backupLocation = URL(fileURLWithPath: customPath)
-            } else {
-                backupLocation = nil // Let FileSystemService use default
-            }
-            
-            let workspaceRoot = coordinator.workspaceDirectories.first { dir in
-                currentURL.standardizedFileURL.path.hasPrefix(dir.standardizedFileURL.path)
-            }
-            
-            backupURL = try await coordinator.fileSystemService.createBackup(
-                of: currentURL,
-                backupLocation: backupLocation,
-                workspaceRoot: workspaceRoot
-            )
-        }
-
-        do {
-            try await coordinator.metadataService.writeMetadata(metadataForWrite, to: currentURL)
-        } catch {
-            if let backup = backupURL {
-                try await coordinator.fileSystemService.restoreBackup(from: backup, to: currentURL)
-            }
-            throw error
-        }
-
-        let verificationAsset = AVURLAsset(url: currentURL)
-        do {
-            let isPlayable = try await verificationAsset.load(.isPlayable)
-            guard isPlayable else {
-                throw ReTaggerError.metadataWriteError(currentURL)
-            }
-        } catch {
-            if let backup = backupURL {
-                try await coordinator.fileSystemService.restoreBackup(from: backup, to: currentURL)
-            }
-            throw error
-        }
-
-        if fields.contains(.fileName),
-           let suggestedFileName = updated.suggestedFileName,
-           !suggestedFileName.isEmpty,
-           suggestedFileName != updated.fileName {
-            do {
-                currentURL = try await coordinator.fileSystemService.renameFile(
-                    from: currentURL,
-                    to: suggestedFileName
-                )
-                affectedDirectories.insert(currentURL.deletingLastPathComponent())
-                coordinator.syncWorkspaceDirectoryPath(from: updated.filePath, to: currentURL)
-                updated.filePath = currentURL
-                updated.fileName = currentURL.lastPathComponent
-            } catch {
-                if let backup = backupURL {
-                    try await coordinator.fileSystemService.restoreBackup(from: backup, to: currentURL)
-                }
-                throw error
-            }
-        } else if skippedFields.contains(.fileName) {
-            updated.suggestedFileName = nil
-        }
-
-        propagateCorrections(
-            into: &updated,
-            applying: fields,
-            discarding: skippedFields
+        return try await coordinator.commitToDisk(
+            metadata.confirming(fields),
+            renamingTo: fields.contains(.fileName) ? metadata.suggestedFileName : nil,
+            from: metadata
         )
-
-        updated.processingState = .completed
-        updated.error = nil
-
-        coordinator.registerUndoRecord(
-            originalState: originalState,
-            appliedState: updated,
-            backupURL: backupURL
-        )
-
-        Logger.ai.info("已确认 AI 修正到文件: \(updated.fileName, privacy: .public)")
-
-        return (updated, affectedDirectories)
     }
 
     @MainActor
@@ -495,7 +404,11 @@ extension MetadataReviewView {
         if let index = coordinator.audioFiles.firstIndex(where: { $0.id == metadata.id }) {
             coordinator.audioFiles[index] = metadata
         }
-        synchronizeFieldSelectionsWithFiles()
+        // 只同步这一首的勾选，不影响其他曲目
+        fieldSelections[metadata.id] = MetadataField.selection(fieldSelections[metadata.id], afterUpdating: metadata)
+        if metadata.processingState == .awaitingConfirmation, fieldSelections[metadata.id] == nil {
+            updateProcessingState(metadataID: metadata.id, to: .completed)
+        }
     }
 
     @MainActor
@@ -510,21 +423,9 @@ extension MetadataReviewView {
             coordinator.audioFiles[index].processingState = .failed
             coordinator.audioFiles[index].error = message
         }
+        fieldSelections.removeValue(forKey: metadataID)
 
         Logger.ai.error("应用 AI 修正失败: \(message, privacy: .public)")
-    }
-
-    func propagateCorrections(
-        into metadata: inout AudioMetadata,
-        applying fields: Set<MetadataField>,
-        discarding skippedFields: Set<MetadataField>
-    ) {
-        for field in fields {
-            field.applySelection(to: &metadata)
-        }
-        for field in skippedFields {
-            field.discardSuggestion(on: &metadata)
-        }
     }
 
     // MARK: - AI 处理与字段选择
@@ -768,7 +669,9 @@ extension MetadataReviewView {
 
     @MainActor
     func synchronizeFieldSelectionsWithFiles() {
-        var updatedSelections: [AudioMetadata.ID: Set<MetadataField>] = [:]
+        // 正在写入的曲目保留勾选，写完后仍要按它处理剩余建议
+        let processingIDs = Set(currentFiles.filter { $0.processingState == .processing }.map(\.id))
+        var updatedSelections = fieldSelections.filter { processingIDs.contains($0.key) }
 
         for metadata in currentFiles where metadata.processingState == .awaitingConfirmation {
             let available = Set(MetadataField.relevantFields(for: metadata))
@@ -783,71 +686,6 @@ extension MetadataReviewView {
         }
 
         fieldSelections = updatedSelections
-    }
-
-    func loadDefaultFieldSelection() {
-        hasLoadedDefaultFieldSelection = true
-        let storedRawValues = coordinator.settings.metadataWriteFieldDefaults
-        let mappedFields = storedRawValues?.compactMap(MetadataField.init(rawValue:)) ?? MetadataField.allCases
-        let selection = sanitizeDefaultFieldSelection(Set(mappedFields))
-        defaultFieldSelection = selection
-    }
-
-    func updateDefaultFieldSelection(to newSelection: Set<MetadataField>) {
-        let sanitized = sanitizeDefaultFieldSelection(newSelection)
-        guard sanitized != defaultFieldSelection else { return }
-
-        let previousDefault = defaultFieldSelection
-        defaultFieldSelection = sanitized
-        propagateDefaultFieldSelectionChange(from: previousDefault, to: sanitized)
-        persistDefaultFieldSelectionIfNeeded(sanitized)
-    }
-
-    func sanitizeDefaultFieldSelection(_ selection: Set<MetadataField>) -> Set<MetadataField> {
-        let allFields = Set(MetadataField.allCases)
-        let validated = selection.intersection(allFields)
-        return validated.isEmpty ? allFields : validated
-    }
-
-    func normalizedFieldSelection(
-        _ selection: Set<MetadataField>,
-        for available: Set<MetadataField>
-    ) -> Set<MetadataField> {
-        selection.intersection(available)
-    }
-
-    func propagateDefaultFieldSelectionChange(
-        from oldSelection: Set<MetadataField>,
-        to newSelection: Set<MetadataField>
-    ) {
-        guard oldSelection != newSelection else { return }
-
-        for metadata in currentFiles where metadata.processingState == .awaitingConfirmation {
-            let available = Set(MetadataField.relevantFields(for: metadata))
-            if available.isEmpty {
-                updateProcessingState(metadataID: metadata.id, to: .completed)
-                continue
-            }
-
-            let oldNormalized = normalizedFieldSelection(oldSelection, for: available)
-            let currentSelection = fieldSelections[metadata.id] ?? oldNormalized
-            guard currentSelection == oldNormalized else { continue }
-
-            fieldSelections[metadata.id] = available
-        }
-    }
-
-    func persistDefaultFieldSelectionIfNeeded(_ selection: Set<MetadataField>) {
-        let allFields = Set(MetadataField.allCases)
-        let rawValues: Set<String>? = selection == allFields
-            ? nil
-            : Set(selection.map(\.rawValue))
-
-        if coordinator.settings.metadataWriteFieldDefaults != rawValues {
-            var settings = coordinator.settings
-            settings.metadataWriteFieldDefaults = rawValues
-            coordinator.updateSettings(settings)
-        }
     }
 
     // MARK: - 同名冲突检测与解决
@@ -908,7 +746,7 @@ extension MetadataReviewView {
                             fileSizeBytes: (try? fileManager.attributesOfItem(atPath: secureDestURL.path)[.size] as? Int64) ?? 0
                         )
                         onDiskMetadata.processingState = .completed
-                        newDiskFiles.append(onDiskMetadata)
+                        newDiskFiles.append(contentsOf: AudioMetadata.newEntries(in: [onDiskMetadata], comparedTo: currentFiles))
                     }
                 }
             }
@@ -1024,11 +862,6 @@ extension MetadataReviewView {
             .intersection(availableFields)
         guard !selectedFields.isEmpty else { return }
 
-        // 仅候选文件的字段选择计入默认偏好：
-        // “已有文件”改名只有 fileName 一个字段，不应覆盖用户的全局默认勾选
-        if originalState == .awaitingConfirmation {
-            updateDefaultFieldSelection(to: selectedFields)
-        }
         pendingConfirmations.insert(metadata.id)
         updateProcessingState(metadataID: metadata.id, to: .processing)
 
@@ -1043,16 +876,13 @@ extension MetadataReviewView {
             }
 
             do {
-                let (updatedMetadata, affectedDirectories) = try await applyMetadataToDisk(
+                let updatedMetadata = try await applyMetadataToDisk(
                     metadata,
                     applying: selectedFields
                 )
                 await MainActor.run {
                     pendingConfirmations.remove(metadata.id)
                     commitUpdatedMetadata(updatedMetadata)
-                    for directory in affectedDirectories {
-                        coordinator.invalidateCache(for: directory)
-                    }
                 }
             } catch {
                 await MainActor.run {

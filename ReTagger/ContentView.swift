@@ -571,8 +571,7 @@ struct ContentView: View {
 
             // 同一工作区内的扫描结果一律去重合并。非追加扫描开始时已清空列表，
             // 此刻列表里已有的条目来自并发完成的追加扫描或外部变更重扫，不能被覆盖
-            let existingIDs = Set(coordinator.audioFiles.map(\.id))
-            let newFiles = allMetadata.filter { !existingIDs.contains($0.id) }
+            let newFiles = AudioMetadata.newEntries(in: allMetadata, comparedTo: coordinator.audioFiles)
             if !newFiles.isEmpty {
                 coordinator.audioFiles.append(contentsOf: newFiles)
             }

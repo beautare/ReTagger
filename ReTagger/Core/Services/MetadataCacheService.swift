@@ -98,9 +98,10 @@ final class MetadataCacheService {
         return metadataList
     }
 
+    /// 目录内容变化后，它自身、它的下级，以及包含它的上级目录的缓存都会过期
     func invalidate(directory: URL) {
         cache.keys
-            .filter { $0.directory.isSameOrDescendant(of: directory) }
+            .filter { $0.directory.isSameOrDescendant(of: directory) || directory.isSameOrDescendant(of: $0.directory) }
             .forEach { invalidKeys.insert($0) }
     }
 

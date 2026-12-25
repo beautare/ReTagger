@@ -186,11 +186,6 @@ static unsigned int ParseUnsignedInteger(NSString *value) {
     return (unsigned int)parsed;
 }
 
-static void SetTagString(TagLibTagSetStringFn setter, TagLib_Tag *tag, NSString * _Nullable value) {
-    const char *utf8 = value.length > 0 ? value.UTF8String : "";
-    setter(tag, utf8);
-}
-
 static NSString * _Nullable GetTagString(TagLibTagGetStringFn getter, const TagLib_Tag *tag) {
     char *value = getter(tag);
     if (!value) {
@@ -210,93 +205,115 @@ static NSString * _Nullable GetTagString(TagLibTagGetStringFn getter, const TagL
     return result;
 }
 
+/// 仅在目标值与文件现有值不同时才写入。TagLib 的简单接口会把字段整体替换成单个值，
+/// 对没有变化的字段重写一遍会丢掉它表达不了的信息（如多值艺术家）
+static void SetTagStringIfChanged(TagLibTagGetStringFn getter,
+                                  TagLibTagSetStringFn setter,
+                                  TagLib_Tag *tag,
+                                  NSString * _Nullable value) {
+    NSString *current = GetTagString(getter, tag) ?: @"";
+    NSString *target = value ?: @"";
+    if (![current isEqualToString:target]) {
+        setter(tag, target.UTF8String);
+    }
+}
+
+/// 同上：年份接口只有整数，重写未变化的年份会把 2003-05-12 降级成 2003
+static void SetTagYearIfChanged(TagLib_Tag *tag, NSString * _Nullable year) {
+    unsigned int target = ParseUnsignedInteger(year ?: @"");
+    if (gSymbols.getYear(tag) != target) {
+        gSymbols.setYear(tag, target);
+    }
+}
+
 // MARK: - Read Metadata Implementation
 
 TagLibBridgeMetadataResult * _Nullable TagLibBridgeReadMetadata(NSString *path,
                                                                  NSError * _Nullable * _Nullable error) {
     [gTagLibLock lock];
+    if (path.length == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeInvalidInput
+                                     userInfo:@{NSLocalizedDescriptionKey: @"无效的文件路径"}];
+        }
+        [gTagLibLock unlock];
+        return nil;
+    }
+
+    if (!LoadTagLib(error)) {
+        [gTagLibLock unlock];
+        return nil;
+    }
+
+    TagLib_File *file = gSymbols.fileNew(path.fileSystemRepresentation);
+    if (!file) {
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeOpenFile
+                                     userInfo:@{NSLocalizedDescriptionKey: @"无法打开音频文件"}];
+        }
+        [gTagLibLock unlock];
+        return nil;
+    }
+
+    if (!gSymbols.fileIsValid(file)) {
+        gSymbols.fileFree(file);
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeOpenFile
+                                     userInfo:@{NSLocalizedDescriptionKey: @"音频文件无效或已损坏"}];
+        }
+        [gTagLibLock unlock];
+        return nil;
+    }
+
+    TagLib_Tag *tag = gSymbols.fileTag(file);
+    if (!tag) {
+        gSymbols.fileFree(file);
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeRead
+                                     userInfo:@{NSLocalizedDescriptionKey: @"无法获取标签信息"}];
+        }
+        [gTagLibLock unlock];
+        return nil;
+    }
+
+    TagLibBridgeMetadataResult *result = [[TagLibBridgeMetadataResult alloc] init];
+
+    // Read tag strings
+    // 释放池只包住临时字符串：写入 *error 的对象若在池内创建，返回前就会被释放，调用方随即闪退
     @autoreleasepool {
-        if (path.length == 0) {
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeInvalidInput
-                                         userInfo:@{NSLocalizedDescriptionKey: @"无效的文件路径"}];
-            }
-            [gTagLibLock unlock];
-            return nil;
-        }
-
-        if (!LoadTagLib(error)) {
-            [gTagLibLock unlock];
-            return nil;
-        }
-
-        TagLib_File *file = gSymbols.fileNew(path.fileSystemRepresentation);
-        if (!file) {
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeOpenFile
-                                         userInfo:@{NSLocalizedDescriptionKey: @"无法打开音频文件"}];
-            }
-            [gTagLibLock unlock];
-            return nil;
-        }
-
-        if (!gSymbols.fileIsValid(file)) {
-            gSymbols.fileFree(file);
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeOpenFile
-                                         userInfo:@{NSLocalizedDescriptionKey: @"音频文件无效或已损坏"}];
-            }
-            [gTagLibLock unlock];
-            return nil;
-        }
-
-        TagLib_Tag *tag = gSymbols.fileTag(file);
-        if (!tag) {
-            gSymbols.fileFree(file);
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeRead
-                                         userInfo:@{NSLocalizedDescriptionKey: @"无法获取标签信息"}];
-            }
-            [gTagLibLock unlock];
-            return nil;
-        }
-
-        TagLibBridgeMetadataResult *result = [[TagLibBridgeMetadataResult alloc] init];
-        
-        // Read tag strings
         result.title = GetTagString(gSymbols.getTitle, tag);
         result.artist = GetTagString(gSymbols.getArtist, tag);
         result.album = GetTagString(gSymbols.getAlbum, tag);
         result.genre = GetTagString(gSymbols.getGenre, tag);
-        result.year = gSymbols.getYear(tag);
-        
-        // Read audio properties if available
-        if (gSymbols.fileAudioProperties) {
-            const TagLib_AudioProperties *props = gSymbols.fileAudioProperties(file);
-            if (props) {
-                if (gSymbols.apGetLength) {
-                    result.duration = gSymbols.apGetLength(props);
-                }
-                if (gSymbols.apGetBitrate) {
-                    result.bitrate = gSymbols.apGetBitrate(props);
-                }
-                if (gSymbols.apGetSampleRate) {
-                    result.sampleRate = gSymbols.apGetSampleRate(props);
-                }
-                if (gSymbols.apGetChannels) {
-                    result.channels = gSymbols.apGetChannels(props);
-                }
+    }
+    result.year = gSymbols.getYear(tag);
+
+    // Read audio properties if available
+    if (gSymbols.fileAudioProperties) {
+        const TagLib_AudioProperties *props = gSymbols.fileAudioProperties(file);
+        if (props) {
+            if (gSymbols.apGetLength) {
+                result.duration = gSymbols.apGetLength(props);
+            }
+            if (gSymbols.apGetBitrate) {
+                result.bitrate = gSymbols.apGetBitrate(props);
+            }
+            if (gSymbols.apGetSampleRate) {
+                result.sampleRate = gSymbols.apGetSampleRate(props);
+            }
+            if (gSymbols.apGetChannels) {
+                result.channels = gSymbols.apGetChannels(props);
             }
         }
-
-        gSymbols.fileFree(file);
-        [gTagLibLock unlock];
-        return result;
     }
+
+    gSymbols.fileFree(file);
+    [gTagLibLock unlock];
+    return result;
 }
 
 // MARK: - Write Metadata Implementation
@@ -309,78 +326,76 @@ BOOL TagLibBridgeWriteMetadata(NSString *path,
                                NSString * _Nullable year,
                                NSError * _Nullable * _Nullable error) {
     [gTagLibLock lock];
-    @autoreleasepool {
-        if (path.length == 0) {
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeInvalidInput
-                                         userInfo:@{NSLocalizedDescriptionKey: @"无效的文件路径"}];
-            }
-            [gTagLibLock unlock];
-            return NO;
+    if (path.length == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeInvalidInput
+                                     userInfo:@{NSLocalizedDescriptionKey: @"无效的文件路径"}];
         }
-
-        if (!LoadTagLib(error)) {
-            [gTagLibLock unlock];
-            return NO;
-        }
-
-        TagLib_File *file = gSymbols.fileNew(path.fileSystemRepresentation);
-        if (!file) {
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeOpenFile
-                                         userInfo:@{NSLocalizedDescriptionKey: @"无法打开音频文件"}];
-            }
-            [gTagLibLock unlock];
-            return NO;
-        }
-
-        if (!gSymbols.fileIsValid(file)) {
-            gSymbols.fileFree(file);
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeOpenFile
-                                         userInfo:@{NSLocalizedDescriptionKey: @"音频文件无效或已损坏"}];
-            }
-            [gTagLibLock unlock];
-            return NO;
-        }
-
-        TagLib_Tag *tag = gSymbols.fileTag(file);
-        if (!tag) {
-            gSymbols.fileFree(file);
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeOpenFile
-                                         userInfo:@{NSLocalizedDescriptionKey: @"无法获取标签信息"}];
-            }
-            [gTagLibLock unlock];
-            return NO;
-        }
-
-        SetTagString(gSymbols.setTitle, tag, title);
-        SetTagString(gSymbols.setArtist, tag, artist);
-        SetTagString(gSymbols.setAlbum, tag, album);
-        SetTagString(gSymbols.setGenre, tag, genre);
-
-        unsigned int yearValue = ParseUnsignedInteger(year ?: @"");
-        gSymbols.setYear(tag, yearValue);
-
-        BOOL success = gSymbols.fileSave(file);
-        gSymbols.fileFree(file);
-
-        if (!success) {
-            if (error) {
-                *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
-                                             code:TagLibBridgeErrorCodeSave
-                                         userInfo:@{NSLocalizedDescriptionKey: @"写入音频标签失败"}];
-            }
-            [gTagLibLock unlock];
-            return NO;
-        }
-
         [gTagLibLock unlock];
-        return YES;
+        return NO;
     }
+
+    if (!LoadTagLib(error)) {
+        [gTagLibLock unlock];
+        return NO;
+    }
+
+    TagLib_File *file = gSymbols.fileNew(path.fileSystemRepresentation);
+    if (!file) {
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeOpenFile
+                                     userInfo:@{NSLocalizedDescriptionKey: @"无法打开音频文件"}];
+        }
+        [gTagLibLock unlock];
+        return NO;
+    }
+
+    if (!gSymbols.fileIsValid(file)) {
+        gSymbols.fileFree(file);
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeOpenFile
+                                     userInfo:@{NSLocalizedDescriptionKey: @"音频文件无效或已损坏"}];
+        }
+        [gTagLibLock unlock];
+        return NO;
+    }
+
+    TagLib_Tag *tag = gSymbols.fileTag(file);
+    if (!tag) {
+        gSymbols.fileFree(file);
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeOpenFile
+                                     userInfo:@{NSLocalizedDescriptionKey: @"无法获取标签信息"}];
+        }
+        [gTagLibLock unlock];
+        return NO;
+    }
+
+    @autoreleasepool {
+        SetTagStringIfChanged(gSymbols.getTitle, gSymbols.setTitle, tag, title);
+        SetTagStringIfChanged(gSymbols.getArtist, gSymbols.setArtist, tag, artist);
+        SetTagStringIfChanged(gSymbols.getAlbum, gSymbols.setAlbum, tag, album);
+        SetTagStringIfChanged(gSymbols.getGenre, gSymbols.setGenre, tag, genre);
+        SetTagYearIfChanged(tag, year);
+    }
+
+    BOOL success = gSymbols.fileSave(file);
+    gSymbols.fileFree(file);
+
+    if (!success) {
+        if (error) {
+            *error = [NSError errorWithDomain:TagLibBridgeErrorDomain
+                                         code:TagLibBridgeErrorCodeSave
+                                     userInfo:@{NSLocalizedDescriptionKey: @"写入音频标签失败"}];
+        }
+        [gTagLibLock unlock];
+        return NO;
+    }
+
+    [gTagLibLock unlock];
+    return YES;
 }

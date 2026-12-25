@@ -162,6 +162,16 @@ final class PlaybackQueueManager {
         return true
     }
 
+    /// 用最新信息替换队列中的同一首曲目，顺序和当前位置不变
+    func update(_ track: AudioMetadata) {
+        if let index = orderedQueue.firstIndex(where: { $0.id == track.id }) {
+            orderedQueue[index] = track
+        }
+        if let index = shuffledQueue.firstIndex(where: { $0.id == track.id }) {
+            shuffledQueue[index] = track
+        }
+    }
+
     func remove(_ track: AudioMetadata) -> RemovalResult {
         let queueBeforeRemoval = activeQueue
         guard let removalIndex = queueBeforeRemoval.firstIndex(where: { $0.id == track.id }) else {

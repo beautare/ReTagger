@@ -5,6 +5,7 @@
 //  Created by Claude Code
 //
 
+import AVFoundation
 import Foundation
 import SwiftUI
 import Combine
@@ -23,7 +24,6 @@ struct MetadataUndoRecord: Identifiable {
     let id: UUID = UUID()
     let metadataID: AudioMetadata.ID
     let originalState: AudioMetadata
-    let appliedState: AudioMetadata
     let confirmedAt: Date
     let backupURL: URL?
 }
@@ -60,7 +60,8 @@ class AppCoordinator: ObservableObject {
     /// 扫描结束时若代次已变，说明结果属于已被替换的旧工作区，应丢弃；
     /// 同一代次内并发的追加扫描结果都要合并，不能因 scanRequest 被后来者覆盖而丢失
     private(set) var workspaceGeneration = 0
-    @Published private(set) var undoRecords: [AudioMetadata.ID: MetadataUndoRecord] = [:]
+    /// 每首曲目的写入记录，按先后排列，撤回时从最近一次开始逐步还原
+    @Published private(set) var undoRecords: [AudioMetadata.ID: [MetadataUndoRecord]] = [:]
 
     // MARK: - Security Scope
 
@@ -287,7 +288,7 @@ class AppCoordinator: ObservableObject {
         }
         
         self.metadataCacheService.onDirectoryChanged = { [weak self] url in
-            self?.handleExternalDirectoryChange(url)
+            self?.rescanWorkspace(affectedBy: [url])
         }
         
         // 启动时，无论是否登录，都主动拉取一次最新配额或用户信息
@@ -424,7 +425,7 @@ class AppCoordinator: ObservableObject {
     }
 
     /// 单文件级工作区条目（用户直接添加音频文件而非文件夹时）需要随该文件自身的改名/移动同步更新路径。
-    /// 否则该条目在磁盘上的旧路径会“消失”，被 handleExternalDirectoryChange 误判为工作区目录被外部删除，
+    /// 否则该条目在磁盘上的旧路径会“消失”，被 rescanWorkspace 误判为工作区目录被外部删除，
     /// 进而把这个刚被应用自己写入、重命名成功的文件连同其所有关联数据整体移除
     func syncWorkspaceDirectoryPath(from oldURL: URL, to newURL: URL) {
         guard let index = workspaceDirectories.firstIndex(where: {
@@ -434,18 +435,28 @@ class AppCoordinator: ObservableObject {
         saveWorkspaceState()
     }
 
-    private func handleExternalDirectoryChange(_ url: URL) {
+    /// 目录内容变化后重扫工作区，并把结果合并进当前列表
+    private func rescanWorkspace(affectedBy changedDirectories: Set<URL>) {
         // Debounce external reloads a bit if there are bursts of changes
         Task { @MainActor in
             // 应用自身正在写入/改名磁盘文件时，目录监听捕获到的正是这次自我写入产生的事件。
             // 此时磁盘处于写入过程的瞬时状态（例如重命名途中的临时文件名），
             // 若照常用这次扫描结果整表重建 audioFiles，会把正在处理的文件误判为外部删除。
-            // 写入操作结束后会主动重新触发一次本方法，因此这里可以安全跳过。
-            guard self.activeManagedFileOperations == 0 else { return }
+            // 因此先记下这些目录，等写入全部结束后一并重扫；直接丢弃会让它们的缓存一直停在变化之前。
+            guard self.activeManagedFileOperations == 0 else {
+                self.directoriesPendingRescan.formUnion(changedDirectories)
+                return
+            }
+            let operationGeneration = self.managedFileOperationGeneration
             do {
-                // Check if the changed URL affects our workspace
-                let isIncluded = self.workspaceDirectories.contains { $0.isSameOrDescendant(of: url) || url.isSameOrDescendant(of: $0) }
+                // Check if the changed URLs affect our workspace
+                let isIncluded = self.workspaceDirectories.contains { workspaceURL in
+                    changedDirectories.contains { workspaceURL.isSameOrDescendant(of: $0) || $0.isSameOrDescendant(of: workspaceURL) }
+                }
                 guard isIncluded else { return }
+
+                // 缓存里还是变化前的文件列表，不先失效会用旧列表重建，刚改名的曲目随之丢失状态
+                changedDirectories.forEach { self.metadataCacheService.invalidate(directory: $0) }
 
                 // Fetch new state for the affected directories
                 var newAudioFiles: [AudioMetadata] = []
@@ -469,7 +480,10 @@ class AppCoordinator: ObservableObject {
                     )
                     newAudioFiles.append(contentsOf: files)
                 }
-                
+
+                // 扫描期间应用又开始写文件：这份结果可能停在改名之前，丢弃，由那次写入结束后的重扫接手
+                guard operationGeneration == self.managedFileOperationGeneration else { return }
+
                 // 处理外部删除的目录
                 if !removedDirs.isEmpty {
                     for dir in removedDirs {
@@ -493,6 +507,12 @@ class AppCoordinator: ObservableObject {
                         self.currentStep = .directorySelection
                     }
                 }
+
+                // 拖入的文件不在任何工作区目录里，重扫读不到它们，只要文件还在就保留
+                let droppedFiles = self.audioFiles.filter {
+                    $0.importSource == .dropped && FileManager.default.fileExists(atPath: $0.filePath.path)
+                }
+                newAudioFiles.append(contentsOf: AudioMetadata.newEntries(in: droppedFiles, comparedTo: newAudioFiles))
 
                 let finalFiles = AudioMetadata.mergeRescanned(
                     newAudioFiles,
@@ -871,21 +891,108 @@ class AppCoordinator: ObservableObject {
     // MARK: - 托管写入期间抑制外部变更重扫描
 
     private var activeManagedFileOperations = 0
+    /// 每次开始写入时递增，用于识别“扫描期间又发生过写入”的过期扫描结果
+    private var managedFileOperationGeneration = 0
+    /// 写入影响到、等全部操作结束后一并重扫的目录
+    private var directoriesPendingRescan: Set<URL> = []
 
     /// 在对磁盘文件做写入/改名/移动等操作前调用，抑制目录监听触发的整表重建，
-    /// 避免把操作过程中的瞬时磁盘状态误判为外部删除
+    /// 避免把操作过程中的瞬时磁盘状态误判为外部删除。
+    /// 可以嵌套：批量写入在最外层再包一次，整批结束后只重扫一次
     func beginManagedFileOperation() {
         activeManagedFileOperations += 1
+        managedFileOperationGeneration += 1
     }
 
-    /// 操作结束后调用（无论成功或失败），并对受影响目录补做一次外部变更重扫描，
-    /// 以便真正的外部改动（与本次操作并发发生的）仍能被正确合并
+    /// 操作结束后调用（无论成功或失败）。最后一个操作结束时，对期间受影响的目录统一补做一次重扫描，
+    /// 以便真正的外部改动（与操作并发发生的）仍能被正确合并
     func endManagedFileOperation(affecting directories: Set<URL> = []) {
         activeManagedFileOperations = max(0, activeManagedFileOperations - 1)
-        guard activeManagedFileOperations == 0 else { return }
-        for directory in directories {
-            handleExternalDirectoryChange(directory)
+        directoriesPendingRescan.formUnion(directories)
+        guard activeManagedFileOperations == 0, !directoriesPendingRescan.isEmpty else { return }
+        let changedDirectories = directoriesPendingRescan
+        directoriesPendingRescan.removeAll()
+        rescanWorkspace(affectedBy: changedDirectories)
+    }
+
+    // MARK: - 安全落盘
+
+    /// 把曲目的新状态写入磁盘：备份 → 写标签 → 校验可播放 → 改名，任何一步失败都从备份还原并抛出错误。
+    /// 成功后更新列表并登记撤回记录。AI 确认与手动编辑都必须走这里。
+    /// 正在播放的曲目会短暂停顿，写完后从原位置继续
+    /// - Parameters:
+    ///   - applied: 写入后的状态，其 original 标签就是要写进文件的内容；仍保留的 AI 建议不会落盘
+    ///   - newFileName: 要改成的文件名，nil 表示不改名
+    ///   - previous: 写入前的状态，撤回时恢复到这里
+    func commitToDisk(
+        _ applied: AudioMetadata,
+        renamingTo newFileName: String? = nil,
+        from previous: AudioMetadata
+    ) async throws -> AudioMetadata {
+        let originalURL = previous.filePath
+        let parentDirectory = originalURL.deletingLastPathComponent()
+
+        beginManagedFileOperation()
+        defer { endManagedFileOperation(affecting: [parentDirectory]) }
+
+        if !activateSecurityScope(for: parentDirectory) {
+            let message = localizationManager.string("permission.request_directory", arguments: parentDirectory.lastPathComponent)
+            guard let granted = await fileSystemService.requestAccess(to: parentDirectory, message: message) else {
+                throw ReTaggerError.fileSystemError(
+                    localizationManager.string("error.directory_access_missing", arguments: parentDirectory.lastPathComponent)
+                )
+            }
+            registerOpenedDirectory(granted)
+            _ = activateSecurityScope(for: granted)
         }
+
+        var backupURL: URL?
+        if settings.createBackups {
+            backupURL = try await fileSystemService.createBackup(
+                of: originalURL,
+                backupLocation: activeBackupDirectory ?? settings.backupLocation.map { URL(fileURLWithPath: $0) },
+                workspaceRoot: workspaceDirectories.first { originalURL.isSameOrDescendant(of: $0) }
+            )
+        }
+
+        // 系统本来就不能播放的格式（如 DSD）无法用能否播放来判断文件是否写坏
+        let wasPlayable = try await AVURLAsset(url: originalURL).load(.isPlayable)
+
+        var trackOnDisk = previous
+        let suspension = playbackController.suspendIfTrackActive(previous)
+        defer { playbackController.resume(suspension, with: trackOnDisk) }
+
+        var committed = applied
+        do {
+            var tagsToWrite = applied
+            tagsToWrite.clearCorrections()
+            try await metadataService.writeMetadata(tagsToWrite, to: originalURL)
+
+            if wasPlayable, try await !AVURLAsset(url: originalURL).load(.isPlayable) {
+                throw ReTaggerError.metadataWriteError(originalURL)
+            }
+
+            if let newFileName, !newFileName.isEmpty, newFileName != previous.fileName {
+                let renamedURL = try await fileSystemService.renameFile(from: originalURL, to: newFileName)
+                syncWorkspaceDirectoryPath(from: originalURL, to: renamedURL)
+                committed.filePath = renamedURL
+                committed.fileName = renamedURL.lastPathComponent
+            }
+        } catch {
+            if let backupURL {
+                try await fileSystemService.restoreBackup(from: backupURL, to: originalURL)
+            }
+            throw error
+        }
+
+        // 必须先更新列表再结束托管操作：随后的重扫按路径匹配，列表里若还是旧路径就会丢状态
+        if let index = audioFiles.firstIndex(where: { $0.id == committed.id }) {
+            audioFiles[index] = committed
+        }
+        trackOnDisk = committed
+        registerUndoRecord(originalState: previous, backupURL: backupURL)
+        Logger.fileSystem.info("已写入文件: \(committed.fileName, privacy: .public)")
+        return committed
     }
 
     func setError(_ message: String) {
@@ -968,17 +1075,17 @@ class AppCoordinator: ObservableObject {
 
     // MARK: - Undo Management
 
-    func registerUndoRecord(
+    private func registerUndoRecord(
         originalState: AudioMetadata,
-        appliedState: AudioMetadata,
         backupURL: URL?
     ) {
-        undoRecords[originalState.id] = MetadataUndoRecord(
-            metadataID: originalState.id,
-            originalState: originalState,
-            appliedState: appliedState,
-            confirmedAt: Date(),
-            backupURL: backupURL
+        undoRecords[originalState.id, default: []].append(
+            MetadataUndoRecord(
+                metadataID: originalState.id,
+                originalState: originalState,
+                confirmedAt: Date(),
+                backupURL: backupURL
+            )
         )
     }
 
@@ -986,25 +1093,24 @@ class AppCoordinator: ObservableObject {
         undoRecords.removeValue(forKey: metadataID)
     }
 
+    /// 撤回最近一次写入，更早的写入记录保留，可以继续往回撤
     func undoAppliedMetadata(
         for metadataID: AudioMetadata.ID
-    ) async throws -> (AudioMetadata, Set<URL>) {
-        guard let record = undoRecords[metadataID] else {
+    ) async throws -> AudioMetadata {
+        guard let record = undoRecords[metadataID]?.last else {
             throw ReTaggerError.fileSystemError("未找到可撤回的记录。")
         }
 
-        guard let currentIndex = audioFiles.firstIndex(where: { $0.id == metadataID }) else {
+        guard let current = audioFiles.first(where: { $0.id == metadataID }) else {
             undoRecords.removeValue(forKey: metadataID)
             throw ReTaggerError.fileSystemError("曲目已被移除，无法撤回。")
         }
 
         var restoredMetadata = record.originalState
-        let appliedState = record.appliedState
-
-        var affectedDirectories: Set<URL> = [
-            appliedState.filePath.deletingLastPathComponent(),
-            restoredMetadata.filePath.deletingLastPathComponent()
-        ]
+        let targetURL = restoredMetadata.filePath
+        let targetDirectory = targetURL.deletingLastPathComponent()
+        var workingURL = current.filePath
+        let affectedDirectories: Set<URL> = [workingURL.deletingLastPathComponent(), targetDirectory]
 
         beginManagedFileOperation()
         defer { endManagedFileOperation(affecting: affectedDirectories) }
@@ -1013,9 +1119,18 @@ class AppCoordinator: ObservableObject {
             _ = activateSecurityScope(for: directory)
         }
 
-        var workingURL = appliedState.filePath
-        let targetURL = restoredMetadata.filePath
-        let targetDirectory = targetURL.deletingLastPathComponent()
+        var trackOnDisk = current
+        let suspension = playbackController.suspendIfTrackActive(current)
+        defer { playbackController.resume(suspension, with: trackOnDisk) }
+
+        // 先还原内容，再移回原来的目录和文件名：还原失败时文件保持现状，撤回记录仍在，可以重试
+        if let backupURL = record.backupURL, FileManager.default.fileExists(atPath: backupURL.path) {
+            try await fileSystemService.restoreBackup(from: backupURL, to: workingURL)
+        } else {
+            var originalTags = restoredMetadata
+            originalTags.clearCorrections()
+            try await metadataService.writeMetadata(originalTags, to: workingURL)
+        }
 
         if workingURL.deletingLastPathComponent() != targetDirectory {
             let movedURL = try await fileSystemService.moveFile(
@@ -1024,7 +1139,6 @@ class AppCoordinator: ObservableObject {
             )
             syncWorkspaceDirectoryPath(from: workingURL, to: movedURL)
             workingURL = movedURL
-            affectedDirectories.insert(workingURL.deletingLastPathComponent())
         }
 
         if workingURL.lastPathComponent != targetURL.lastPathComponent {
@@ -1034,48 +1148,24 @@ class AppCoordinator: ObservableObject {
             )
             syncWorkspaceDirectoryPath(from: workingURL, to: renamedURL)
             workingURL = renamedURL
-            affectedDirectories.insert(workingURL.deletingLastPathComponent())
         }
 
         restoredMetadata.filePath = workingURL
         restoredMetadata.fileName = workingURL.lastPathComponent
-
-        let fileManager = FileManager.default
-        var restoredFromBackup = false
-        if let backupURL = record.backupURL,
-           fileManager.fileExists(atPath: backupURL.path) {
-            do {
-                if fileManager.fileExists(atPath: workingURL.path) {
-                    try fileManager.removeItem(at: workingURL)
-                }
-                try fileManager.copyItem(at: backupURL, to: workingURL)
-                restoredFromBackup = true
-                Logger.fileSystem.info("Restored file from backup: \(workingURL.lastPathComponent)")
-            } catch {
-                Logger.fileSystem.logOperationFailed("RestoreBackup", error: error)
-            }
+        // 手动编辑可能发生在没有 AI 建议的曲目上，撤回后应回到编辑前的状态，而不是“待确认”
+        if restoredMetadata.hasEffectiveCorrections {
+            restoredMetadata.processingState = .awaitingConfirmation
         }
 
-        if !restoredFromBackup {
-            var metadataForWrite = restoredMetadata
-            metadataForWrite.correctedTitle = nil
-            metadataForWrite.correctedArtist = nil
-            metadataForWrite.correctedAlbum = nil
-            metadataForWrite.correctedGenre = nil
-            metadataForWrite.correctedYear = nil
-            metadataForWrite.suggestedFileName = nil
-            metadataForWrite.suggestedFolderPath = nil
-
-            try await metadataService.writeMetadata(metadataForWrite, to: workingURL)
+        // 前面有多次挂起，列表可能已变化，写回前重新定位
+        if let index = audioFiles.firstIndex(where: { $0.id == metadataID }) {
+            audioFiles[index] = restoredMetadata
         }
+        trackOnDisk = restoredMetadata
+        let earlierRecords = undoRecords[metadataID]?.dropLast() ?? []
+        undoRecords[metadataID] = earlierRecords.isEmpty ? nil : Array(earlierRecords)
 
-        restoredMetadata.processingState = .awaitingConfirmation
-        restoredMetadata.error = nil
-
-        audioFiles[currentIndex] = restoredMetadata
-        undoRecords.removeValue(forKey: metadataID)
-
-        return (restoredMetadata, affectedDirectories)
+        return restoredMetadata
     }
 
     // MARK: - AI Metadata Processing
@@ -1257,7 +1347,7 @@ class AppCoordinator: ObservableObject {
 
         guard !newFiles.isEmpty else { return }
 
-        audioFiles.append(contentsOf: newFiles)
+        audioFiles.append(contentsOf: AudioMetadata.newEntries(in: newFiles, comparedTo: audioFiles))
         Logger.fileSystem.info("拖入了 \(newFiles.count, privacy: .public) 个音频文件")
 
         // 自动进入元数据审查步骤

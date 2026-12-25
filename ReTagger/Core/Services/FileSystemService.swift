@@ -313,7 +313,8 @@ class FileSystemService: FileSystemServiceProtocol {
         let fileName = url.deletingPathExtension().lastPathComponent
         let fileExtension = url.pathExtension
         let backupFileName = "\(fileName)_backup_\(timestamp).\(fileExtension)"
-        let backupURL = backupDir.appendingPathComponent(backupFileName)
+        // 时间戳只精确到秒，同一秒内备份同名文件时需要另取文件名
+        let backupURL = try resolveFileConflict(at: backupDir.appendingPathComponent(backupFileName))
 
         do {
             try fileManager.copyItem(at: url, to: backupURL)
@@ -325,13 +326,21 @@ class FileSystemService: FileSystemServiceProtocol {
         }
     }
 
+    /// 先把备份完整复制到同一磁盘的临时目录，再整体替换目标文件；复制失败时目标文件原样保留
     func restoreBackup(from backupURL: URL, to destinationURL: URL) async throws {
         Logger.fileSystem.info("Restoring backup for file: \(destinationURL.lastPathComponent)")
         do {
-            if fileManager.fileExists(atPath: destinationURL.path) {
-                try fileManager.removeItem(at: destinationURL)
-            }
-            try fileManager.copyItem(at: backupURL, to: destinationURL)
+            let temporaryDirectory = try fileManager.url(
+                for: .itemReplacementDirectory,
+                in: .userDomainMask,
+                appropriateFor: destinationURL,
+                create: true
+            )
+            defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+            let temporaryURL = temporaryDirectory.appendingPathComponent(destinationURL.lastPathComponent)
+            try fileManager.copyItem(at: backupURL, to: temporaryURL)
+            _ = try fileManager.replaceItemAt(destinationURL, withItemAt: temporaryURL)
             Logger.fileSystem.info("Backup restored to: \(destinationURL.path)")
         } catch {
             Logger.fileSystem.logOperationFailed("RestoreBackup", error: error)

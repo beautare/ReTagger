@@ -175,6 +175,7 @@ extension MetadataReviewView {
             columnConfiguration: $columnConfiguration,
             scrollTo: $pendingScrollTarget,
             searchText: searchText,
+            inlineEditSession: inlineEditSession,
             onDoubleAction: { metadata in
                 handleDoubleTap(on: metadata)
             },
@@ -215,6 +216,9 @@ extension MetadataReviewView {
             },
             canUndo: { metadata in
                 canUndo(metadata)
+            },
+            canEdit: { metadata in
+                canEdit(metadata)
             },
             onEditAction: { metadata, column, newValue in
                 handleInlineEdit(metadata: metadata, column: column, newValue: newValue)
@@ -627,6 +631,8 @@ extension MetadataReviewView {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(isProcessing || isApplyingCorrections)
+
+                secondaryUndoButton(for: metadata)
                 
             case .processing:
                 // 处理中状态
@@ -675,6 +681,8 @@ extension MetadataReviewView {
                         .buttonStyle(.bordered)
                         .controlSize(.regular)
                     }
+
+                    secondaryUndoButton(for: metadata)
                 }
                 .disabled(isProcessing || isApplyingCorrections)
                 
@@ -706,7 +714,7 @@ extension MetadataReviewView {
                 .disabled(isProcessing || isApplyingCorrections)
             }
 
-            if let record = coordinator.undoRecords[metadata.id] {
+            if let record = coordinator.undoRecords[metadata.id]?.last {
                 HStack {
                     Image(systemName: "clock")
                     Text(localizationManager.string("table.confirmed_recently", arguments: formattedRelative(date: record.confirmedAt)))
@@ -716,6 +724,22 @@ extension MetadataReviewView {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.top, DesignSystem.Spacing.xs)
             }
+        }
+    }
+
+    /// 主要操作不是撤回时的撤回入口，例如手动编辑后还有 AI 建议等待确认
+    @ViewBuilder
+    private func secondaryUndoButton(for metadata: AudioMetadata) -> some View {
+        if canUndo(metadata) {
+            Button {
+                undoTrack(metadata)
+            } label: {
+                Label(localizationManager.string("action.undo"), systemImage: "arrow.uturn.backward.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .disabled(isProcessing || isApplyingCorrections)
         }
     }
 
@@ -824,98 +848,67 @@ extension MetadataReviewView {
     
     // MARK: - 内联编辑
     
-    /// 处理内联编辑提交
+    /// 正在写入、撤回或整批确认时不允许编辑：批量确认用的是开始时的快照，中途编辑会被它覆盖
+    func canEdit(_ metadata: AudioMetadata) -> Bool {
+        metadata.processingState != .processing &&
+            !pendingConfirmations.contains(metadata.id) &&
+            !pendingUndoRequests.contains(metadata.id) &&
+            !isApplyingCorrections
+    }
+
+    /// 处理内联编辑提交。与确认 AI 建议走同一条落盘流程（备份、校验、可撤回），只写入被编辑的字段
     /// - Parameters:
     ///   - metadata: 被编辑的曲目
     ///   - column: 被编辑的列
     ///   - newValue: 新值
     func handleInlineEdit(metadata: AudioMetadata, column: MetadataColumn, newValue: String) {
-        guard let index = currentFiles.firstIndex(where: { $0.id == metadata.id }) else { return }
-        
-        var updated = currentFiles[index]
+        guard let field = MetadataField(editableColumn: column),
+              let previous = currentFiles.first(where: { $0.id == metadata.id }),
+              canEdit(previous) else { return }
+
         let trimmedValue = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let originalValue: String?
-        
-        // 获取原始值并更新对应字段
-        switch column {
-        case .title:
-            originalValue = updated.originalTitle
-            updated.originalTitle = trimmedValue.isEmpty ? nil : trimmedValue
-        case .artist:
-            originalValue = updated.originalArtist
-            updated.originalArtist = trimmedValue.isEmpty ? nil : trimmedValue
-        case .album:
-            originalValue = updated.originalAlbum
-            updated.originalAlbum = trimmedValue.isEmpty ? nil : trimmedValue
-        case .genre:
-            originalValue = updated.originalGenre
-            updated.originalGenre = trimmedValue.isEmpty ? nil : trimmedValue
-        case .year:
-            originalValue = updated.originalYear
-            updated.originalYear = trimmedValue.isEmpty ? nil : trimmedValue
-        default:
-            return // 不支持编辑的列
-        }
-        
-        // 如果值没有变化，不需要写入
-        let newValueNormalized = trimmedValue.isEmpty ? nil : trimmedValue
-        if originalValue == newValueNormalized {
+        let value = trimmedValue.isEmpty ? nil : trimmedValue
+        let edited = previous.editing(field, to: value)
+
+        // 用户填回了文件里的现有值：文件无需改动。该字段有 AI 建议时等于拒绝它，没有则什么都没变
+        guard value != field.originalValue(for: previous) else {
+            if field.hasChange(in: previous) {
+                commitUpdatedMetadata(edited)
+            }
             return
         }
-        
+
         // 立即更新 UI 显示为"正在处理"
-        updated.processingState = .processing
-        currentFiles[index] = updated
-        coordinator.audioFiles = currentFiles
-        
-        // 异步写入文件
-        // 异步写入文件
-        Task {
-            await performInlineWrite(updated: updated, originalValue: originalValue, column: column)
+        var writing = edited
+        writing.processingState = .processing
+        commitUpdatedMetadata(writing)
+        pendingConfirmations.insert(previous.id)
+
+        inlineEditSession.write = Task {
+            await performInlineWrite(edited, from: previous)
         }
     }
-    
-    private func performInlineWrite(updated: AudioMetadata, originalValue: String?, column: MetadataColumn) async {
-         do {
-             // 直接写入元数据到文件
-             try await coordinator.metadataService.writeMetadata(updated, to: updated.filePath)
-             
-             await MainActor.run {
-                 // 写入成功，更新状态为已完成
-                 if let idx = currentFiles.firstIndex(where: { $0.id == updated.id }) {
-                     currentFiles[idx] = updated
-                     currentFiles[idx].processingState = .completed
-                     coordinator.audioFiles = currentFiles
-                 }
-             }
-         } catch {
-             await MainActor.run {
-                 // 写入失败，恢复原值并标记错误
-                 if let idx = currentFiles.firstIndex(where: { $0.id == updated.id }) {
-                     // 恢复原值
-                     switch column {
-                     case .title:
-                         currentFiles[idx].originalTitle = originalValue
-                     case .artist:
-                         currentFiles[idx].originalArtist = originalValue
-                     case .album:
-                         currentFiles[idx].originalAlbum = originalValue
-                     case .genre:
-                         currentFiles[idx].originalGenre = originalValue
-                     case .year:
-                         currentFiles[idx].originalYear = originalValue
-                     default:
-                         break
-                     }
-                     currentFiles[idx].processingState = .failed
-                     currentFiles[idx].error = error.localizedDescription
-                     coordinator.audioFiles = currentFiles
-                 }
-                 coordinator.setError(
-                     localizationManager.string("error.write.failed_generic", arguments: error.localizedDescription as NSString)
-                 )
-             }
-         }
+
+    /// 返回是否写入成功
+    private func performInlineWrite(_ edited: AudioMetadata, from previous: AudioMetadata) async -> Bool {
+        defer { pendingConfirmations.remove(previous.id) }
+
+        guard await coordinator.ensureBackupDirectoryAccess() else {
+            commitUpdatedMetadata(previous)
+            isShowingBackupAccessDeniedAlert = true
+            return false
+        }
+
+        do {
+            commitUpdatedMetadata(try await coordinator.commitToDisk(edited, from: previous))
+            return true
+        } catch {
+            // 文件已从备份还原，条目也回到编辑前的状态，AI 建议不丢失
+            commitUpdatedMetadata(previous)
+            coordinator.setError(
+                localizationManager.string("error.write.failed_generic", arguments: error.localizedDescription as NSString)
+            )
+            return false
+        }
     }
 }
-

@@ -461,7 +461,6 @@ struct AppSettings: Codable {
     var highConfidenceThreshold: Double = 0.9
     var createBackups: Bool = true
     var preferredPlaybackOrder: PlaybackOrder = .sequential
-    var metadataWriteFieldDefaults: Set<String>? = nil
     var recentDirectories: [RecentDirectoryEntry] = []
     var tableColumnConfiguration: TableColumnConfiguration = .default
     /// 用户上次使用的表格排序偏好

@@ -9,6 +9,22 @@ import SwiftUI
 import AppKit
 import QuartzCore
 
+/// 连接审查界面与表格中正在输入的单元格，让界面能在锁定曲目之前先把输入写完
+@MainActor
+final class InlineEditSession {
+    /// 由表格控制器注入：提交正在输入的单元格
+    var commitActiveEdit: () -> Void = {}
+    /// 提交输入后启动的写入，结果表示是否写入成功
+    var write: Task<Bool, Never>?
+
+    /// 提交正在输入的单元格，返回由此启动的写入；没有内容需要写入时返回 nil
+    func finishEditing() -> Task<Bool, Never>? {
+        write = nil
+        commitActiveEdit()
+        return write
+    }
+}
+
 struct MetadataTableView: NSViewControllerRepresentable {
     @Binding var files: [AudioMetadata]
     @Binding var selection: Set<AudioMetadata.ID>
@@ -16,6 +32,7 @@ struct MetadataTableView: NSViewControllerRepresentable {
     @Binding var columnConfiguration: TableColumnConfiguration
     @Binding var scrollTo: AudioMetadata.ID?
     var searchText: String // New property
+    let inlineEditSession: InlineEditSession
     
     // Inject LocalizationManager
     @EnvironmentObject var localizationManager: LocalizationManager
@@ -30,6 +47,9 @@ struct MetadataTableView: NSViewControllerRepresentable {
     var onUndoAction: ((AudioMetadata) -> Void)?
     var canUndo: ((AudioMetadata) -> Bool)?
     
+    /// 曲目当前是否允许内联编辑
+    var canEdit: ((AudioMetadata) -> Bool)?
+
     /// 内联编辑回调：(metadata, column, newValue)
     var onEditAction: ((AudioMetadata, MetadataColumn, String) -> Void)?
     
@@ -63,10 +83,14 @@ struct MetadataTableView: NSViewControllerRepresentable {
         controller.onDiscardAction = onDiscardAction
         controller.onUndoAction = onUndoAction
         controller.canUndo = canUndo
+        controller.canEdit = canEdit
         controller.onEditAction = onEditAction
         controller.onDropFiles = onDropFiles
         controller.currentSearchText = searchText
         controller.fontScale = fontScale
+        inlineEditSession.commitActiveEdit = { [weak controller] in
+            controller?.commitActiveEdit()
+        }
         return controller
     }
 
@@ -92,6 +116,7 @@ struct MetadataTableView: NSViewControllerRepresentable {
         nsViewController.onDiscardAction = onDiscardAction
         nsViewController.onUndoAction = onUndoAction
         nsViewController.canUndo = canUndo
+        nsViewController.canEdit = canEdit
         nsViewController.onEditAction = onEditAction
         nsViewController.onDropFiles = onDropFiles
         
@@ -170,6 +195,9 @@ final class MetadataTableViewController: NSViewController, NSTableViewDelegate, 
     var onUndoAction: ((AudioMetadata) -> Void)?
     var canUndo: ((AudioMetadata) -> Bool)?
     
+    /// 曲目当前是否允许内联编辑
+    var canEdit: ((AudioMetadata) -> Bool)?
+
     /// 内联编辑回调：(metadata, column, newValue)
     var onEditAction: ((AudioMetadata, MetadataColumn, String) -> Void)?
     
@@ -474,8 +502,7 @@ final class MetadataTableViewController: NSViewController, NSTableViewDelegate, 
         let actionWidth: CGFloat = 120
         
         let hasActions = files.contains { file in
-            file.processingState == .awaitingConfirmation ||
-            (file.processingState == .completed && (canUndo?(file) ?? false))
+            file.processingState == .awaitingConfirmation || (canUndo?(file) ?? false)
         }
         
         let targetMinWidth = hasActions ? actionWidth : standardWidth
@@ -603,11 +630,16 @@ final class MetadataTableViewController: NSViewController, NSTableViewDelegate, 
         onDoubleAction?(files[clickedRow])
     }
     
+    /// 提交正在输入的单元格，没有在编辑时什么也不做
+    func commitActiveEdit() {
+        currentEditingCell?.endEditing(commit: true)
+    }
+
     private func beginCellEditing(cellView: MetadataTableCellView, row: Int, column: MetadataColumn) {
-        guard row >= 0, row < files.count else { return }
+        guard row >= 0, row < files.count, canEdit?(files[row]) == true else { return }
 
         // 如果有正在编辑的单元格，先结束编辑
-        currentEditingCell?.endEditing(commit: true)
+        commitActiveEdit()
 
         let metadata = files[row]
         currentEditingCell = cellView
@@ -1966,8 +1998,10 @@ class MetadataStatusCellView: NSTableCellView {
     private let statusInfoStack = NSStackView() // New nested stack for icon + label
     private let statusIcon = NSImageView()
     private let statusLabel = NSTextField()
-    private let actionButton = HoverButton()
+    private let suggestionButtons = NSStackView() // 确认与放弃，始终并排
+    private let confirmButton = HoverButton()
     private let discardButton = HoverButton()
+    private let undoButton = HoverButton()
     
     private var onConfirm: (() -> Void)?
     private var onDiscard: (() -> Void)?
@@ -2035,13 +2069,17 @@ class MetadataStatusCellView: NSTableCellView {
         statusInfoStack.addArrangedSubview(statusIcon)
         statusInfoStack.addArrangedSubview(statusLabel)
         
-        // Action Button (Confirm/Undo)
-        actionButton.bezelStyle = .inline
-        actionButton.controlSize = .small
-        actionButton.translatesAutoresizingMaskIntoConstraints = false
-        actionButton.target = self
-        actionButton.action = #selector(buttonClicked)
-        actionButton.setContentCompressionResistancePriority(.required, for: .vertical)
+        // Confirm Button
+        confirmButton.bezelStyle = .inline
+        confirmButton.controlSize = .small
+        confirmButton.translatesAutoresizingMaskIntoConstraints = false
+        confirmButton.target = self
+        confirmButton.action = #selector(confirmClicked)
+        // 按钮标题由 configure(metadata:) 按当前语言设置
+        confirmButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
+        confirmButton.imagePosition = .imageLeading
+        confirmButton.contentTintColor = .systemBlue
+        confirmButton.setContentCompressionResistancePriority(.required, for: .vertical)
         
         // Discard Button
         discardButton.bezelStyle = .inline
@@ -2049,17 +2087,33 @@ class MetadataStatusCellView: NSTableCellView {
         discardButton.translatesAutoresizingMaskIntoConstraints = false
         discardButton.target = self
         discardButton.action = #selector(discardClicked)
-        // 标题由 configure(metadata:) 按当前语言设置
         discardButton.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: "Discard")
         discardButton.imagePosition = .imageLeading
         discardButton.contentTintColor = .systemRed
-        discardButton.tag = 3
         discardButton.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        // Undo Button
+        undoButton.bezelStyle = .inline
+        undoButton.controlSize = .small
+        undoButton.translatesAutoresizingMaskIntoConstraints = false
+        undoButton.target = self
+        undoButton.action = #selector(undoClicked)
+        undoButton.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
+        undoButton.imagePosition = .imageLeading
+        undoButton.contentTintColor = .secondaryLabelColor
+        undoButton.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        suggestionButtons.orientation = .horizontal
+        suggestionButtons.spacing = 8
+        suggestionButtons.alignment = .centerY
+        suggestionButtons.translatesAutoresizingMaskIntoConstraints = false
+        suggestionButtons.addArrangedSubview(confirmButton)
+        suggestionButtons.addArrangedSubview(discardButton)
         
         // Add layouts to Main Stack
         stackView.addArrangedSubview(statusInfoStack)
-        stackView.addArrangedSubview(actionButton)
-        stackView.addArrangedSubview(discardButton)
+        stackView.addArrangedSubview(suggestionButtons)
+        stackView.addArrangedSubview(undoButton)
         
         // Constraints
         NSLayoutConstraint.activate([
@@ -2086,13 +2140,14 @@ class MetadataStatusCellView: NSTableCellView {
         statusInfoStack.isHidden = false
         statusIcon.isHidden = false
         statusLabel.isHidden = false
-        actionButton.isHidden = true
-        discardButton.isHidden = true
+        suggestionButtons.isHidden = true
+        undoButton.isHidden = !isUndoable
+        undoButton.title = loc?.string("action.undo_short") ?? "撤回"
 
-        // Default: Horizontal layout
-        stackView.orientation = .horizontal
-        stackView.alignment = .centerY
-        stackView.spacing = 6
+        // 可撤回时把撤回按钮放到第二行，其余情况单行显示
+        stackView.orientation = isUndoable ? .vertical : .horizontal
+        stackView.alignment = isUndoable ? .leading : .centerY
+        stackView.spacing = isUndoable ? 4 : 6
 
         containerView.layer?.backgroundColor = NSColor.clear.cgColor
         containerView.layer?.borderWidth = 0
@@ -2122,19 +2177,8 @@ class MetadataStatusCellView: NSTableCellView {
             // Hide info stack, show buttons
             statusInfoStack.isHidden = true
             
-            // Horizontal Layout: [Action Button] [Discard Button]
-            stackView.orientation = .horizontal
-            stackView.alignment = .centerY
-            stackView.spacing = 8
-            
-            actionButton.isHidden = false
-            actionButton.title = loc?.string("action.write_short") ?? "修正"
-            actionButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
-            actionButton.imagePosition = .imageLeading
-            actionButton.contentTintColor = .systemBlue
-            actionButton.tag = 1
-            
-            discardButton.isHidden = false
+            suggestionButtons.isHidden = false
+            confirmButton.title = loc?.string("action.write_short") ?? "修正"
             discardButton.title = loc?.string("action.discard_short") ?? "放弃"
             
         case .completed:
@@ -2147,21 +2191,6 @@ class MetadataStatusCellView: NSTableCellView {
             statusLabel.stringValue = loc?.string("state.completed") ?? "已完成"
             statusLabel.textColor = .systemGreen
             statusLabel.font = .systemFont(ofSize: fontSize, weight: .medium)
-            
-            if isUndoable {
-                // Vertical Layout: [Status Info]
-                //                  [Undo Button]
-                stackView.orientation = .vertical
-                stackView.alignment = .leading
-                stackView.spacing = 4
-                
-                actionButton.isHidden = false
-                actionButton.title = loc?.string("action.undo_short") ?? "撤回"
-                actionButton.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
-                actionButton.imagePosition = .imageLeading
-                actionButton.contentTintColor = .secondaryLabelColor
-                actionButton.tag = 2
-            }
             
         case .failed:
             // Style: Red Pill
@@ -2186,12 +2215,12 @@ class MetadataStatusCellView: NSTableCellView {
         layoutSubtreeIfNeeded()
     }
     
-    @objc private func buttonClicked() {
-        if actionButton.tag == 1 {
-            onConfirm?()
-        } else if actionButton.tag == 2 {
-            onUndo?()
-        }
+    @objc private func confirmClicked() {
+        onConfirm?()
+    }
+
+    @objc private func undoClicked() {
+        onUndo?()
     }
     
     @objc private func discardClicked() {

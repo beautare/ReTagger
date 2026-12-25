@@ -20,6 +20,8 @@ ReTagger 面向音乐制作与收藏场景，利用 AI 协助批量整理 MP3、
 - 资源与样式统一维护在 `Assets.xcassets` 及 `DesignSystem` 目录，禁止在功能模块中散落私有样式。
 - **沙盒权限管理**：目录扫描统一由 `AppCoordinator.activateSecurityScope` 激活并持久化沙盒访问权限，确保后续操作具备授权。
 - **凭据存储**：登录 token 与用户资料统一保存在沙盒保护的 `UserDefaults` 中，不使用系统 Keychain。
+- **安全落盘**：写标签与改名统一走 `AppCoordinator.commitToDisk`（备份、校验、失败还原、可逐步撤回），视图不得直接调用 `writeMetadata` 或 `renameFile`；批量写入在最外层包一次托管操作，整批只重扫一次。
+- **曲目标识**：`AudioMetadata.id` 在应用自身改名后保持不变；判断文件是否已在列表中按路径，不按 id。
 
 ## 架构原则
 - **单向流程**：元数据采集、清洗、AI 推理、人工校验、写回文件，步骤不可跳跃，状态变更要可追溯。

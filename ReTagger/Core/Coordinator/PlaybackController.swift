@@ -55,8 +55,8 @@ final class PlaybackController: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] newState in
                 guard let self else { return }
-                let oldTrackID = self.state.currentTrackID
-                let trackChanged = newState.currentTrackID != oldTrackID
+                let oldTrack = self.state.currentTrack
+                let trackChanged = newState.currentTrackID != self.state.currentTrackID
                 
                 if newState.queueRevision != self.queueRevision {
                     self.queueRevision = newState.queueRevision
@@ -65,7 +65,8 @@ final class PlaybackController: ObservableObject {
                     self.state.currentTrackID = newState.currentTrackID
                 }
                 
-                if trackChanged {
+                // 当前曲目改名后也要通知，下次启动才能按新路径恢复播放
+                if trackChanged || self.state.currentTrack?.filePath != oldTrack?.filePath {
                     self.onTrackChange?(self.state.currentTrack)
                 }
             }
@@ -270,9 +271,15 @@ final class PlaybackController: ObservableObject {
         isQueuePanelVisible = false
     }
 
-    func releaseIfTrackActive(_ track: AudioMetadata) {
-        guard state.currentTrackID == track.id else { return }
-        clearQueue()
+    /// 改写文件前调用：正在播放这首曲目时先放开文件，否则返回 nil。写完后必须用返回值调用 resume
+    func suspendIfTrackActive(_ track: AudioMetadata) -> PlaybackSuspension? {
+        guard service.state.currentTrackID == track.id else { return nil }
+        return service.suspendCurrentTrack()
+    }
+
+    func resume(_ suspension: PlaybackSuspension?, with track: AudioMetadata) {
+        guard let suspension else { return }
+        service.resume(suspension, with: track)
     }
 
     func updateQueueVisibility(_ visible: Bool) {

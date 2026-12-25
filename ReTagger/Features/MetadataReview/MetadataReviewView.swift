@@ -44,8 +44,7 @@ struct MetadataReviewView: View {
     @State var fieldSelections: [AudioMetadata.ID: Set<MetadataField>] = [:]
     @State var pendingConfirmations: Set<AudioMetadata.ID> = []
     @State var pendingUndoRequests: Set<AudioMetadata.ID> = []
-    @State var defaultFieldSelection: Set<MetadataField> = Set(MetadataField.allCases)
-    @State var hasLoadedDefaultFieldSelection = false
+    @State var inlineEditSession = InlineEditSession()
     @State var pendingBulkAction: PendingBulkAction?
     @State var playbackBarHeight: CGFloat = 0
     @State var columnConfiguration: TableColumnConfiguration = .default
@@ -360,9 +359,6 @@ struct MetadataReviewView: View {
     var body: some View {
         bodyWithDataSync
             .onAppear {
-                if !hasLoadedDefaultFieldSelection {
-                    loadDefaultFieldSelection()
-                }
                 columnConfiguration = coordinator.settings.tableColumnConfiguration
                 if let pref = coordinator.settings.tableSortPreference {
                     if let comparator = sortComparator(for: pref.column, ascending: pref.ascending) {
