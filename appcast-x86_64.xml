@@ -7,6 +7,15 @@
     <language>zh</language>
     <!-- ITEMS -->
     <item>
+      <title>Version 1.14.2</title>
+      <pubDate>Sat, 26 Dec 2026 00:12:03 +0000</pubDate>
+      <sparkle:version>2612260737</sparkle:version>
+      <sparkle:shortVersionString>1.14.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.4</sparkle:minimumSystemVersion>
+      <description><![CDATA[<p><a href="https://github.com/beautare/ReTagger/releases/tag/v1.14.2">在 GitHub 查看更新说明 / View release notes on GitHub</a></p>]]></description>
+      <enclosure url="https://github.com/beautare/ReTagger/releases/download/v1.14.2/ReTagger-v1.14.2-x86_64.dmg" sparkle:edSignature="z2L3OXpjyr1zcqWTwDNxXtBJTbmPBj4STpse48GpWwB5SqyLsAGZK+xB0CSJvULBoeTYAKmMkZo6pFd9sSVBBw==" length="7738293" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 1.12.6</title>
       <pubDate>Mon, 07 Sep 2026 05:24:27 +0000</pubDate>
       <sparkle:version>2609071318</sparkle:version>
