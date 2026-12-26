@@ -151,9 +151,9 @@ private struct ConflictGroupCard: View {
 
     var body: some View {
         let members = group.entryIDs.compactMap { id in files[id] }
-        let details = members.map { details(of: plan.entries[$0.id]?.preview(of: $0) ?? $0) }
-        let varying = details.first.map { first in
-            Set(first.indices.filter { index in details.contains { $0[index].value != first[index].value } })
+        let memberDetails = members.map { details(of: plan.entries[$0.id]?.preview(of: $0) ?? $0) }
+        let varying = memberDetails.first.map { first in
+            Set(first.indices.filter { index in memberDetails.contains { $0[index].value != first[index].value } })
         } ?? []
 
         VStack(alignment: .leading, spacing: 0) {
@@ -185,7 +185,7 @@ private struct ConflictGroupCard: View {
             .padding(.vertical, DesignSystem.Spacing.xs)
             .background(DesignSystem.Colors.backgroundSecondary)
 
-            ForEach(Array(zip(members, details)), id: \.0.id) { file, details in
+            ForEach(Array(zip(members, memberDetails)), id: \.0.id) { file, details in
                 Divider()
                 ConflictRow(
                     file: file,
